@@ -1,36 +1,39 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Gitwork Admin
 
-## Getting Started
+Standalone platform ops console for Gitwork. Runs separately from the main product app (default port **3001**).
 
-First, run the development server:
+## What you can manage
+
+| Area | Capabilities |
+|------|----------------|
+| **Overview** | User/project counts, indexing queue, 7-day credit spend |
+| **Users** | Create DEMO/REAL, plans, credits, block/temp/perm ban, delete, full ledger |
+| **Projects** | Members, webhook/index state, soft-delete / restore |
+| **Indexing** | Job queue by status, failures, progress |
+| **Credits** | Ledger, spend-by-reason, recent transactions |
+
+## Setup
 
 ```bash
+cd admin
+cp .env.example .env
+# Point DATABASE_URL / DIRECT_URL at the same Postgres as gitwork/
+# Set ADMIN_SESSION_SECRET, ADMIN_PASSWORD, ADMIN_EMAILS
+npm install
+npm run db:generate
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3001](http://localhost:3001).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+`ADMIN_EMAILS` is a comma-separated allowlist. On first successful login, that user is promoted to `platformRole=ADMIN` (or created if missing).
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Schema is copied to [`prisma/schema.prisma`](./prisma/schema.prisma) (keep in sync with [`../gitwork/prisma/schema.prisma`](../gitwork/prisma/schema.prisma)).
 
-## Learn More
+Push new columns from the main app:
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+cd ../gitwork
+npm run db:push
+# then re-copy schema into admin/prisma and run: npm run db:generate
+```

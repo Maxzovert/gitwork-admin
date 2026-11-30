@@ -1,0 +1,412 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+    provider        = "prisma-client-js"
+    output          = "../src/generated/prisma"
+    binaryTargets   = ["native", "rhel-openssl-3.0.x"]
+    previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+    provider  = "postgresql"
+    url       = env("DATABASE_URL")
+    // Neon/Vercel: point DIRECT_URL at the non-pooler host for migrate/db push.
+    // DATABASE_URL should use the pooler with ?pgbouncer=true.
+    directUrl   = env("DIRECT_URL")
+    extensions  = [vector]
+}
+
+enum ProjectRole {
+    OWNER
+    MEMBER
+}
+
+enum IndexingJobStatus {
+    QUEUED
+    PROCESSING
+    COMPLETED
+    FAILED
+}
+
+enum IndexingMode {
+    FULL
+    INCREMENTAL
+}
+
+enum CreditReason {
+    QA
+    INDEX
+    OVERVIEW
+    MEETING
+    DIGEST
+    CHANGELOG
+    COMMIT_SUMMARY
+    GRANT
+    REFUND
+    PLAN_ALLOTMENT
+}
+
+/// Product plan — entitlements (files, features, seats) are separate from AI credit balance.
+enum PlanTier {
+    FREE
+    BASIC
+    PRO
+}
+
+/// Platform staff role for the separate Gitwork admin app (not project OWNER/MEMBER).
+enum PlatformRole {
+    USER
+    ADMIN
+}
+
+enum AccountType {
+    REAL
+    DEMO
+}
+
+enum BanStatus {
+    NONE
+    BLOCKED
+    TEMP_BANNED
+    PERMANENT
+}
+
+model User {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    imageUrl  String?
+    firstName String?
+    lastName  String?
+
+    emailAdress String @unique
+    /// Auth0 `sub` when this row was linked from Google/email (may differ from `id` if user first signed in with GitHub).
+    auth0Sub String? @unique
+    /// GitHub numeric user id when linked via direct OAuth (login or connect).
+    githubUserId String? @unique
+
+    /// Spendable AI capacity pool (not a question counter).
+    credits Int @default(10000)
+    plan    PlanTier @default(FREE)
+    /// End of current credit period for BASIC/PRO. Null = lifetime (FREE).
+    creditPeriodEndsAt DateTime?
+
+    /// Staff access for the standalone admin panel. Default USER keeps product accounts unaffected.
+    platformRole PlatformRole @default(USER)
+
+    /// REAL = normal product user; DEMO = admin-created password login for demos/sandbox.
+    accountType AccountType @default(REAL)
+    banStatus   BanStatus   @default(NONE)
+    banReason   String?
+    bannedAt    DateTime?
+    /// When TEMP_BANNED, access is restored automatically after this timestamp.
+    banExpiresAt DateTime?
+    /// bcrypt hash for DEMO (and admin-seeded password) accounts.
+    passwordHash String?
+
+    userToProjects     userToProject[]
+    questionsAsked     Question[]
+    questionThreads    QuestionThread[]
+    invitesCreated     ProjectInvite[]
+    meetingsCreated    Meeting[]
+    indexingJobs       IndexingJob[]
+    settings           UserSettings?
+    apiTokens          UserApiToken[]
+    creditTransactions CreditTransaction[]
+}
+
+enum ApiTokenProvider {
+    GITHUB
+    GEMINI
+    ASSEMBLYAI
+    CUSTOM
+}
+
+model UserSettings {
+    userId    String   @id
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    emailNotifications Boolean @default(true)
+    productUpdates     Boolean @default(false)
+    commitDigest       Boolean @default(true)
+    meetingAlerts      Boolean @default(true)
+    indexingAlerts     Boolean @default(true)
+
+    user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// Secrets are stored as AES-256-GCM ciphertext — never plaintext.
+model UserApiToken {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    name     String
+    provider ApiTokenProvider @default(CUSTOM)
+    /// Last 4 characters for UI display only
+    lastFour String
+    ciphertext String
+    iv         String
+    authTag    String
+
+    userId String
+    user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    @@index([userId, provider])
+}
+
+model Project {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    name      String
+    githubUrl String
+
+    defaultBranch      String?
+    activeBranch       String?
+    lastIndexedAt      DateTime?
+    lastIndexedCommitSha String?
+
+    webhookSecret    String?
+    githubWebhookId  Int?
+
+    overview             Json?
+    overviewGeneratedAt  DateTime?
+    overviewCommitSha    String?
+
+    deletedAt DateTime?
+
+    userToProjects       userToProject[]
+    invites              ProjectInvite[]
+    commit               Commit[]
+    sourceCodeEmbeddings SourceCodeEmbeddings[]
+    savedQuestions       Question[]
+    questionThreads      QuestionThread[]
+    meetings             Meeting[]
+    indexingJobs         IndexingJob[]
+    branchIndexStates    BranchIndexState[]
+    creditTransactions   CreditTransaction[]
+}
+
+model BranchIndexState {
+    id                   String   @id @default(cuid())
+    createdAt            DateTime @default(now())
+    updatedAt            DateTime @updatedAt
+    branch               String
+    lastIndexedCommitSha String?
+    pendingIndexSha      String?
+    lastIndexedAt        DateTime?
+
+    projectId String
+    project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+    @@unique([projectId, branch])
+    @@index([projectId])
+}
+
+model CreditTransaction {
+    id           String       @id @default(cuid())
+    createdAt    DateTime     @default(now())
+    amount       Int
+    balanceAfter Int
+    reason       CreditReason
+    referenceId  String?
+
+    userId    String
+    user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+    projectId String?
+    project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+    @@index([userId, createdAt])
+    @@index([projectId])
+}
+
+model userToProject {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    userId    String
+    projectId String
+    role      ProjectRole @default(OWNER)
+
+    user    User    @relation(fields: [userId], references: [id])
+    project Project @relation(fields: [projectId], references: [id])
+
+    @@unique([userId, projectId])
+}
+
+model ProjectInvite {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    token     String      @unique
+    role      ProjectRole @default(MEMBER)
+    expiresAt DateTime?
+    revokedAt DateTime?
+
+    projectId       String
+    project         Project @relation(fields: [projectId], references: [id])
+    createdByUserId String
+    createdBy       User    @relation(fields: [createdByUserId], references: [id])
+
+    @@index([projectId])
+}
+
+model SourceCodeEmbeddings {
+    id        String   @id @default(cuid())
+    indexedAt DateTime @default(now())
+
+    summaryEmbeddings Unsupported("vector(768)")?
+    sourcecode        String
+    filename          String
+    summary           String
+    branch            String   @default("")
+    blobSha           String?
+    contentHash       String?
+
+    projectId String
+    project   Project @relation(fields: [projectId], references: [id])
+
+    @@unique([projectId, branch, filename])
+    @@index([projectId, branch])
+}
+
+model IndexingJob {
+    id             String            @id @default(cuid())
+    createdAt      DateTime          @default(now())
+    updatedAt      DateTime          @updatedAt
+    startedAt      DateTime          @default(now())
+    finishedAt     DateTime?
+    status         IndexingJobStatus @default(QUEUED)
+    mode           IndexingMode      @default(FULL)
+    branch         String
+    totalFiles     Int               @default(0)
+    processedFiles Int               @default(0)
+    failedFiles    Int               @default(0)
+    addedFiles     Int               @default(0)
+    modifiedFiles  Int               @default(0)
+    removedFiles   Int               @default(0)
+    errorMessage   String?
+    commitSha      String?
+    baseSha        String?
+
+    projectId String
+    project   Project @relation(fields: [projectId], references: [id])
+
+    triggeredByUserId String?
+    triggeredBy       User?   @relation(fields: [triggeredByUserId], references: [id])
+
+    @@index([projectId, createdAt])
+}
+
+model QuestionThread {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    title     String
+    branch    String
+    commitSha String?
+
+    projectId String
+    project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+    userId String
+    user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    questions Question[]
+
+    @@index([projectId, updatedAt])
+    @@index([userId])
+}
+
+model Question {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    question String
+    answer   String
+
+    fileReference Json?
+    turnIndex     Int     @default(0)
+    branch        String?
+
+    threadId String?
+    thread   QuestionThread? @relation(fields: [threadId], references: [id], onDelete: Cascade)
+
+    projectId String
+    project   Project @relation(fields: [projectId], references: [id])
+
+    userId String
+    user   User   @relation(fields: [userId], references: [id])
+
+    @@index([threadId, turnIndex])
+    @@index([projectId, createdAt])
+}
+
+model Commit {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    projectId String
+    project   Project @relation(fields: [projectId], references: [id])
+
+    commitMessage      String
+    commitHash         String
+    commitAuthorName   String
+    commitAuthorAvatar String
+    commitDate         DateTime
+    // Ai generated Summary
+    summary            String
+
+    @@unique([projectId, commitHash])
+}
+
+model Meeting {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    meetingUrl String
+    name       String
+    projectId  String
+    project    Project @relation(fields: [projectId], references: [id])
+
+    createdByUserId String?
+    createdBy       User?   @relation(fields: [createdByUserId], references: [id])
+
+    status MeetingStatus @default(PROCESSING)
+
+    issues Issue[]
+}
+
+model Issue {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    start    String
+    end      String
+    gist     String
+    headline String
+    summary  String
+
+    githubIssueNumber Int?
+    githubIssueUrl    String?
+
+    meetingId String
+    meeting   Meeting @relation(fields: [meetingId], references: [id])
+}
+
+enum MeetingStatus {
+    PROCESSING
+    COMPLETED
+}
