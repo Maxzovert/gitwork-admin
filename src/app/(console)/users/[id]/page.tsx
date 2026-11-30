@@ -12,6 +12,7 @@ import {
   setPlanAction,
 } from "@/lib/actions";
 import { db } from "@/lib/db";
+import { resolveUserIdParam, userPath } from "@/lib/user-path";
 import { formatDate, formatNumber } from "@/lib/utils";
 
 function banBadge(status: string) {
@@ -21,12 +22,24 @@ function banBadge(status: string) {
   return <Badge tone="good">Active</Badge>;
 }
 
+function jobBadge(status: string) {
+  const tone =
+    status === "COMPLETED"
+      ? "good"
+      : status === "FAILED"
+        ? "bad"
+        : status === "PROCESSING"
+          ? "warn"
+          : "neutral";
+  return <Badge tone={tone}>{status}</Badge>;
+}
+
 export default async function UserDetailPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const { id } = await params;
+  const id = resolveUserIdParam((await params).id);
 
   const user = await db.user.findUnique({
     where: { id },
@@ -39,13 +52,32 @@ export default async function UserDetailPage({
               name: true,
               githubUrl: true,
               deletedAt: true,
+              lastIndexedAt: true,
+              activeBranch: true,
             },
           },
         },
       },
       creditTransactions: {
         orderBy: { createdAt: "desc" },
+        take: 20,
+        include: {
+          project: { select: { id: true, name: true } },
+        },
+      },
+      planChanges: {
+        orderBy: { createdAt: "desc" },
+        take: 20,
+        include: {
+          changedBy: { select: { id: true, emailAdress: true } },
+        },
+      },
+      indexingJobs: {
+        orderBy: { createdAt: "desc" },
         take: 15,
+        include: {
+          project: { select: { id: true, name: true } },
+        },
       },
       _count: {
         select: {
@@ -53,6 +85,7 @@ export default async function UserDetailPage({
           meetingsCreated: true,
           indexingJobs: true,
           creditTransactions: true,
+          planChanges: true,
         },
       },
     },
@@ -60,8 +93,32 @@ export default async function UserDetailPage({
 
   if (!user) notFound();
 
+  const [spendByReason, spentTotal, grantedTotal] = await Promise.all([
+    db.creditTransaction.groupBy({
+      by: ["reason"],
+      where: { userId: id, amount: { lt: 0 } },
+      _sum: { amount: true },
+      _count: { _all: true },
+      orderBy: { _sum: { amount: "asc" } },
+    }),
+    db.creditTransaction.aggregate({
+      where: { userId: id, amount: { lt: 0 } },
+      _sum: { amount: true },
+    }),
+    db.creditTransaction.aggregate({
+      where: {
+        userId: id,
+        reason: { in: ["GRANT", "PLAN_ALLOTMENT", "REFUND"] },
+        amount: { gt: 0 },
+      },
+      _sum: { amount: true },
+    }),
+  ]);
+
   const isAdmin = user.platformRole === "ADMIN";
   const isDemo = user.accountType === "DEMO";
+  const spent = Math.abs(spentTotal._sum.amount ?? 0);
+  const granted = grantedTotal._sum.amount ?? 0;
 
   return (
     <>
@@ -81,9 +138,9 @@ export default async function UserDetailPage({
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Panel className="p-4">
-          <p className="eyebrow text-[#696969]">Credits</p>
+          <p className="eyebrow text-[#696969]">Balance</p>
           <p className="font-display mt-1 text-2xl tabular-nums">
             {formatNumber(user.credits)}
           </p>
@@ -92,33 +149,29 @@ export default async function UserDetailPage({
           </p>
         </Panel>
         <Panel className="p-4">
+          <p className="eyebrow text-[#696969]">Credits spent</p>
+          <p className="font-display mt-1 text-2xl tabular-nums text-rose-700">
+            {formatNumber(spent)}
+          </p>
+          <p className="mt-1 text-xs text-[#696969]">Lifetime lifetime</p>
+        </Panel>
+        <Panel className="p-4">
+          <p className="eyebrow text-[#696969]">Credits granted</p>
+          <p className="font-display mt-1 text-2xl tabular-nums text-emerald-700">
+            {formatNumber(granted)}
+          </p>
+          <p className="mt-1 text-xs text-[#696969]">Grants / allotments</p>
+        </Panel>
+        <Panel className="p-4">
           <p className="eyebrow text-[#696969]">Activity</p>
           <p className="mt-2 text-sm">
             {user._count.questionsAsked} Q&A · {user._count.meetingsCreated}{" "}
-            meetings · {user._count.indexingJobs} jobs
+            meetings
           </p>
           <p className="mt-1 text-xs text-[#696969]">
-            Joined {formatDate(user.createdAt)}
+            {user._count.indexingJobs} indexing jobs · joined{" "}
+            {formatDate(user.createdAt)}
           </p>
-        </Panel>
-        <Panel className="p-4">
-          <p className="eyebrow text-[#696969]">Identity</p>
-          <p className="mt-2 break-all text-xs text-[#696969]">
-            Auth0: {user.auth0Sub ?? "—"}
-          </p>
-          <p className="mt-1 break-all text-xs text-[#696969]">
-            GitHub: {user.githubUserId ?? "—"}
-          </p>
-          {user.banReason ? (
-            <p className="mt-2 text-xs text-[#8a1f11]">
-              Ban reason: {user.banReason}
-            </p>
-          ) : null}
-          {user.banExpiresAt ? (
-            <p className="mt-1 text-xs text-[#696969]">
-              Ban expires {formatDate(user.banExpiresAt)}
-            </p>
-          ) : null}
         </Panel>
       </div>
 
@@ -302,8 +355,9 @@ export default async function UserDetailPage({
                 Delete user
               </h3>
               <p className="text-xs text-[#696969]">
-                Soft-deletes owned projects and permanently removes this
-                account. Type{" "}
+                Permanently deletes this account and all related data
+                (owned projects, embeddings, questions, meetings, credits,
+                invites). Type{" "}
                 <span className="font-medium text-[#141413]">
                   {user.emailAdress}
                 </span>{" "}
@@ -329,73 +383,222 @@ export default async function UserDetailPage({
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Panel>
           <div className="border-b border-[#d1cdc7] px-4 py-3">
-            <h2 className="text-sm font-medium">Projects</h2>
+            <h2 className="text-sm font-medium">Credit spend by reason</h2>
           </div>
-          <DataTable headers={["Project", "Role", "Status"]}>
-            {user.userToProjects.map((m) => (
-              <tr
-                key={m.id}
-                className="border-b border-[#d1cdc7] last:border-0"
-              >
-                <td className="px-4 py-3">
-                  <Link
-                    href={`/projects/${m.project.id}`}
-                    className="hover:underline"
-                  >
-                    {m.project.name}
-                  </Link>
-                  <p className="truncate text-xs text-[#696969]">
-                    {m.project.githubUrl}
-                  </p>
-                </td>
-                <td className="px-4 py-3">{m.role}</td>
-                <td className="px-4 py-3">
-                  {m.project.deletedAt ? (
-                    <Badge tone="bad">Deleted</Badge>
-                  ) : (
-                    <Badge tone="good">Active</Badge>
-                  )}
+          <ul className="divide-y divide-[#d1cdc7]">
+            {spendByReason.length === 0 ? (
+              <li className="px-4 py-6 text-sm text-[#696969]">
+                No credit spend yet.
+              </li>
+            ) : (
+              spendByReason.map((row) => (
+                <li
+                  key={row.reason}
+                  className="flex items-center justify-between px-4 py-3 text-sm"
+                >
+                  <span>
+                    <Badge>{row.reason}</Badge>
+                    <span className="ml-2 text-xs text-[#696969]">
+                      {row._count._all} tx
+                    </span>
+                  </span>
+                  <span className="tabular-nums text-rose-700">
+                    {formatNumber(Math.abs(row._sum.amount ?? 0))}
+                  </span>
+                </li>
+              ))
+            )}
+          </ul>
+        </Panel>
+
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">
+              Plan history ({user._count.planChanges})
+            </h2>
+          </div>
+          <DataTable headers={["When", "Change", "By", "Reason"]}>
+            {user.planChanges.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={4}
+                  className="px-4 py-6 text-sm text-[#696969]"
+                >
+                  No plan changes recorded yet. Updates from this console will
+                  appear here.
                 </td>
               </tr>
-            ))}
+            ) : (
+              user.planChanges.map((change) => (
+                <tr
+                  key={change.id}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3 text-[#696969]">
+                    {formatDate(change.createdAt)}
+                  </td>
+                  <td className="px-4 py-3 text-sm">
+                    <Badge>{change.fromPlan ?? "—"}</Badge>
+                    <span className="mx-1 text-[#696969]">→</span>
+                    <Badge tone="accent">{change.toPlan}</Badge>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-[#696969]">
+                    {change.changedBy?.emailAdress ?? "system"}
+                  </td>
+                  <td className="px-4 py-3 text-xs text-[#696969]">
+                    {change.reason ?? "—"}
+                  </td>
+                </tr>
+              ))
+            )}
+          </DataTable>
+        </Panel>
+      </div>
+
+      <Panel className="mt-6">
+        <div className="flex items-center justify-between border-b border-[#d1cdc7] px-4 py-3">
+          <h2 className="text-sm font-medium">
+            Transaction history ({user._count.creditTransactions})
+          </h2>
+          <Link
+            href={userPath(user.id, "/transactions")}
+            className="text-xs font-medium text-[#cf4500] hover:underline"
+          >
+            View all
+          </Link>
+        </div>
+        <DataTable
+          headers={["When", "Reason", "Amount", "Balance", "Project"]}
+        >
+          {user.creditTransactions.map((tx) => (
+            <tr
+              key={tx.id}
+              className="border-b border-[#d1cdc7] last:border-0"
+            >
+              <td className="px-4 py-3 text-[#696969]">
+                {formatDate(tx.createdAt)}
+              </td>
+              <td className="px-4 py-3">
+                <Badge>{tx.reason}</Badge>
+              </td>
+              <td
+                className={`px-4 py-3 tabular-nums ${
+                  tx.amount < 0 ? "text-rose-700" : "text-emerald-700"
+                }`}
+              >
+                {tx.amount > 0 ? "+" : ""}
+                {formatNumber(tx.amount)}
+              </td>
+              <td className="px-4 py-3 tabular-nums">
+                {formatNumber(tx.balanceAfter)}
+              </td>
+              <td className="px-4 py-3">
+                {tx.project ? (
+                  <Link
+                    href={`/projects/${tx.project.id}`}
+                    className="hover:underline"
+                  >
+                    {tx.project.name}
+                  </Link>
+                ) : (
+                  <span className="text-[#696969]">—</span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </DataTable>
+      </Panel>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">Projects</h2>
+          </div>
+          <DataTable headers={["Project", "Role", "Branch", "Status"]}>
+            {user.userToProjects.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={4}
+                  className="px-4 py-6 text-sm text-[#696969]"
+                >
+                  No projects.
+                </td>
+              </tr>
+            ) : (
+              user.userToProjects.map((m) => (
+                <tr
+                  key={m.id}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3">
+                    <Link
+                      href={`/projects/${m.project.id}`}
+                      className="hover:underline"
+                    >
+                      {m.project.name}
+                    </Link>
+                    <p className="truncate text-xs text-[#696969]">
+                      Indexed {formatDate(m.project.lastIndexedAt)}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3">{m.role}</td>
+                  <td className="px-4 py-3 font-mono text-xs">
+                    {m.project.activeBranch ?? "—"}
+                  </td>
+                  <td className="px-4 py-3">
+                    {m.project.deletedAt ? (
+                      <Badge tone="bad">Deleted</Badge>
+                    ) : (
+                      <Badge tone="good">Active</Badge>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
           </DataTable>
         </Panel>
 
         <Panel>
-          <div className="flex items-center justify-between border-b border-[#d1cdc7] px-4 py-3">
-            <h2 className="text-sm font-medium">
-              Recent transactions ({user._count.creditTransactions})
-            </h2>
-            <Link
-              href={`/users/${user.id}/transactions`}
-              className="text-xs font-medium text-[#cf4500] hover:underline"
-            >
-              View all
-            </Link>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">Indexing jobs</h2>
           </div>
-          <DataTable headers={["When", "Reason", "Amount", "Balance"]}>
-            {user.creditTransactions.map((tx) => (
-              <tr
-                key={tx.id}
-                className="border-b border-[#d1cdc7] last:border-0"
-              >
-                <td className="px-4 py-3 text-[#696969]">
-                  {formatDate(tx.createdAt)}
-                </td>
-                <td className="px-4 py-3">{tx.reason}</td>
+          <DataTable headers={["Project", "Status", "Progress", "When"]}>
+            {user.indexingJobs.length === 0 ? (
+              <tr>
                 <td
-                  className={`px-4 py-3 tabular-nums ${
-                    tx.amount < 0 ? "text-rose-700" : "text-emerald-700"
-                  }`}
+                  colSpan={4}
+                  className="px-4 py-6 text-sm text-[#696969]"
                 >
-                  {tx.amount > 0 ? "+" : ""}
-                  {formatNumber(tx.amount)}
-                </td>
-                <td className="px-4 py-3 tabular-nums">
-                  {formatNumber(tx.balanceAfter)}
+                  No indexing jobs triggered by this user.
                 </td>
               </tr>
-            ))}
+            ) : (
+              user.indexingJobs.map((job) => (
+                <tr
+                  key={job.id}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3">
+                    <Link
+                      href={`/projects/${job.project.id}`}
+                      className="hover:underline"
+                    >
+                      {job.project.name}
+                    </Link>
+                    <p className="font-mono text-xs text-[#696969]">
+                      {job.mode} · {job.branch}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3">{jobBadge(job.status)}</td>
+                  <td className="px-4 py-3 tabular-nums text-xs">
+                    {job.processedFiles}/{job.totalFiles}
+                  </td>
+                  <td className="px-4 py-3 text-[#696969]">
+                    {formatDate(job.createdAt)}
+                  </td>
+                </tr>
+              ))
+            )}
           </DataTable>
         </Panel>
       </div>

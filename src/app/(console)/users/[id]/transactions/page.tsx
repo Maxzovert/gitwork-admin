@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { Badge, DataTable, PageHeader, Panel } from "@/components/ui";
 import { db } from "@/lib/db";
+import { resolveUserIdParam, userPath } from "@/lib/user-path";
 import { formatDate, formatNumber } from "@/lib/utils";
 
 const PAGE_SIZE = 50;
@@ -14,7 +15,7 @@ export default async function UserTransactionsPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ page?: string }>;
 }) {
-  const { id } = await params;
+  const id = resolveUserIdParam((await params).id);
   const { page: pageRaw } = await searchParams;
   const page = Math.max(1, Number(pageRaw) || 1);
   const skip = (page - 1) * PAGE_SIZE;
@@ -52,7 +53,7 @@ export default async function UserTransactionsPage({
         description={`${user.emailAdress} · balance ${formatNumber(user.credits)} · ${user.plan}`}
         actions={
           <Link
-            href={`/users/${user.id}`}
+            href={userPath(user.id)}
             className="rounded-xl border border-[#d1cdc7] bg-white px-3 py-2 text-sm font-medium transition hover:bg-[#faf8f6]"
           >
             Back to user
@@ -68,7 +69,7 @@ export default async function UserTransactionsPage({
           <div className="flex gap-2">
             {page > 1 ? (
               <Link
-                href={`/users/${id}/transactions?page=${page - 1}`}
+                href={`${userPath(id, "/transactions")}?page=${page - 1}`}
                 className="rounded-xl border border-[#d1cdc7] bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#faf8f6]"
               >
                 Previous
@@ -76,7 +77,7 @@ export default async function UserTransactionsPage({
             ) : null}
             {page < totalPages ? (
               <Link
-                href={`/users/${id}/transactions?page=${page + 1}`}
+                href={`${userPath(id, "/transactions")}?page=${page + 1}`}
                 className="rounded-xl border border-[#d1cdc7] bg-white px-3 py-1.5 text-xs font-medium hover:bg-[#faf8f6]"
               >
                 Next

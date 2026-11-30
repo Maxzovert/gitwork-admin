@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { AddUserButton } from "@/components/add-user-modal";
 import {
   Badge,
   DataTable,
@@ -7,8 +8,8 @@ import {
   Panel,
   SearchForm,
 } from "@/components/ui";
-import { createUserAction } from "@/lib/actions";
 import { db } from "@/lib/db";
+import { userPath } from "@/lib/user-path";
 import { formatDate, formatNumber } from "@/lib/utils";
 
 function banBadge(status: string) {
@@ -68,8 +69,13 @@ export default async function UsersPage({
     <>
       <PageHeader
         title="Users"
-        description="Create demo/real accounts, search, and open full user management."
-        actions={<SearchForm placeholder="Search email or name" defaultValue={q} />}
+        description="Search accounts and open full user management."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchForm placeholder="Search email or name" defaultValue={q} />
+            <AddUserButton />
+          </div>
+        }
       />
 
       <div className="mb-4 flex flex-wrap gap-2 text-xs">
@@ -105,92 +111,6 @@ export default async function UsersPage({
         </Link>
       </div>
 
-      <Panel className="mb-6 p-5">
-        <h2 className="font-display text-lg tracking-[-0.02em]">Add user</h2>
-        <p className="mt-1 text-sm text-[#696969]">
-          Demo accounts get a password and can sign in on the main Gitwork app.
-        </p>
-        <form
-          action={createUserAction}
-          className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
-        >
-          <label className="block text-sm">
-            <span className="text-[#696969]">Email</span>
-            <input
-              name="email"
-              type="email"
-              required
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            />
-          </label>
-          <label className="block text-sm">
-            <span className="text-[#696969]">First name</span>
-            <input
-              name="firstName"
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            />
-          </label>
-          <label className="block text-sm">
-            <span className="text-[#696969]">Last name</span>
-            <input
-              name="lastName"
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            />
-          </label>
-          <label className="block text-sm">
-            <span className="text-[#696969]">Account type</span>
-            <select
-              name="accountType"
-              defaultValue="DEMO"
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            >
-              <option value="DEMO">DEMO</option>
-              <option value="REAL">REAL</option>
-            </select>
-          </label>
-          <label className="block text-sm">
-            <span className="text-[#696969]">Plan</span>
-            <select
-              name="plan"
-              defaultValue="FREE"
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            >
-              <option value="FREE">FREE</option>
-              <option value="BASIC">BASIC (Pro)</option>
-              <option value="PRO">PRO (Plus)</option>
-            </select>
-          </label>
-          <label className="block text-sm">
-            <span className="text-[#696969]">Initial credits</span>
-            <input
-              name="credits"
-              type="number"
-              min={0}
-              defaultValue={10000}
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            />
-          </label>
-          <label className="block text-sm sm:col-span-2">
-            <span className="text-[#696969]">Password (required for DEMO)</span>
-            <input
-              name="password"
-              type="password"
-              minLength={8}
-              placeholder="At least 8 characters"
-              className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
-            />
-          </label>
-          <div className="flex items-end">
-            <button
-              type="submit"
-              className="h-10 w-full rounded-xl bg-[#141413] px-4 text-sm font-medium text-[#f3f0ee] transition hover:bg-[#2a2928]"
-            >
-              Create user
-            </button>
-          </div>
-        </form>
-      </Panel>
-
       <Panel>
         <DataTable
           headers={[
@@ -210,7 +130,7 @@ export default async function UsersPage({
             >
               <td className="px-4 py-3">
                 <Link
-                  href={`/users/${user.id}`}
+                  href={userPath(user.id)}
                   className="font-medium hover:underline"
                 >
                   {user.emailAdress}

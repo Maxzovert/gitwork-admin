@@ -1,11 +1,11 @@
 import { PrismaClient } from "@/generated/prisma";
 
 const globalForPrisma = globalThis as unknown as {
-  prisma: PrismaClient | undefined;
+  prismaAdminV2: PrismaClient | undefined;
 };
 
 export const db =
-  globalForPrisma.prisma ??
+  globalForPrisma.prismaAdminV2 ??
   new PrismaClient({
     log:
       process.env.NODE_ENV === "development"
@@ -13,4 +13,6 @@ export const db =
         : ["error"],
   });
 
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = db;
+if (process.env.NODE_ENV !== "production") {
+  globalForPrisma.prismaAdminV2 = db;
+}

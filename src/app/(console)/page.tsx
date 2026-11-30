@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { Badge, DataTable, PageHeader, Panel, StatCard } from "@/components/ui";
 import { db } from "@/lib/db";
+import { userPath } from "@/lib/user-path";
 import { formatDate, formatNumber } from "@/lib/utils";
 
 export default async function OverviewPage() {
@@ -10,10 +11,10 @@ export default async function OverviewPage() {
     projectCount,
     activeProjects,
     bannedUsers,
+    demoUsers,
     failedJobs,
     queuedJobs,
     processingJobs,
-    creditSpend,
     recentJobs,
     recentUsers,
   ] = await Promise.all([
@@ -21,13 +22,10 @@ export default async function OverviewPage() {
     db.project.count(),
     db.project.count({ where: { deletedAt: null } }),
     db.user.count({ where: { banStatus: { not: "NONE" } } }),
+    db.user.count({ where: { accountType: "DEMO" } }),
     db.indexingJob.count({ where: { status: "FAILED" } }),
     db.indexingJob.count({ where: { status: "QUEUED" } }),
     db.indexingJob.count({ where: { status: "PROCESSING" } }),
-    db.creditTransaction.aggregate({
-      where: { amount: { lt: 0 }, createdAt: { gte: daysAgo(7) } },
-      _sum: { amount: true },
-    }),
     db.indexingJob.findMany({
       take: 8,
       orderBy: { createdAt: "desc" },
@@ -50,17 +48,19 @@ export default async function OverviewPage() {
     }),
   ]);
 
-  const spend7d = Math.abs(creditSpend._sum.amount ?? 0);
-
   return (
     <>
       <PageHeader
         title="Overview"
-        description="Platform health across users, projects, indexing, and credits."
+        description="Platform health. Open a user for credit spend, transactions, and plan history."
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="Users" value={formatNumber(userCount)} />
+        <StatCard
+          label="Users"
+          value={formatNumber(userCount)}
+          hint={`${formatNumber(demoUsers)} demo · ${formatNumber(bannedUsers)} restricted`}
+        />
         <StatCard
           label="Active projects"
           value={formatNumber(activeProjects)}
@@ -72,9 +72,9 @@ export default async function OverviewPage() {
           hint={`${formatNumber(failedJobs)} failed · ${formatNumber(processingJobs)} running`}
         />
         <StatCard
-          label="Credits spent (7d)"
-          value={formatNumber(spend7d)}
-          hint={`${formatNumber(bannedUsers)} restricted users`}
+          label="Failed jobs"
+          value={formatNumber(failedJobs)}
+          hint="See indexing on each user/project"
         />
       </div>
 
@@ -114,7 +114,7 @@ export default async function OverviewPage() {
             {recentUsers.map((user) => (
               <tr key={user.id} className="border-b border-[#d1cdc7] last:border-0">
                 <td className="px-4 py-3">
-                  <Link href={`/users/${user.id}`} className="hover:underline">
+                  <Link href={userPath(user.id)} className="hover:underline">
                     {user.emailAdress}
                   </Link>
                   {user.accountType === "DEMO" ? (
@@ -144,10 +144,6 @@ export default async function OverviewPage() {
       </div>
     </>
   );
-}
-
-function daysAgo(n: number) {
-  return new Date(Date.now() - n * 24 * 60 * 60 * 1000);
 }
 
 function JobStatus({ status }: { status: string }) {

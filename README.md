@@ -6,11 +6,11 @@ Standalone platform ops console for Gitwork. Runs separately from the main produ
 
 | Area | Capabilities |
 |------|----------------|
-| **Overview** | User/project counts, indexing queue, 7-day credit spend |
-| **Users** | Create DEMO/REAL, plans, credits, block/temp/perm ban, delete, full ledger |
-| **Projects** | Members, webhook/index state, soft-delete / restore |
-| **Indexing** | Job queue by status, failures, progress |
-| **Credits** | Ledger, spend-by-reason, recent transactions |
+| **Overview** | User/project counts, indexing queue |
+| **Users** | Per-user credit spend, transactions, plan history, projects, indexing; bans/delete |
+| **Transactions** | Stripe Checkout payments (plans + credit top-ups) from the app |
+
+Project and indexing detail pages remain reachable from a user profile.
 
 ## Setup
 

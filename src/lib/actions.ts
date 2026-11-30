@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
+import { userPath } from "@/lib/user-path";
 
 export async function loginAction(formData: FormData) {
   const email = String(formData.get("email") ?? "");
@@ -67,9 +68,8 @@ export async function grantCreditsAction(formData: FormData) {
     });
   });
 
-  revalidatePath(`/users/${userId}`);
-  revalidatePath(`/users/${userId}/transactions`);
-  revalidatePath("/credits");
+  revalidatePath(userPath(userId));
+  revalidatePath(userPath(userId, "/transactions"));
   revalidatePath("/");
 }
 
@@ -110,9 +110,8 @@ export async function setCreditsAction(formData: FormData) {
     }
   });
 
-  revalidatePath(`/users/${userId}`);
-  revalidatePath(`/users/${userId}/transactions`);
-  revalidatePath("/credits");
+  revalidatePath(userPath(userId));
+  revalidatePath(userPath(userId, "/transactions"));
 }
 
 const planSchema = z.object({
@@ -121,7 +120,7 @@ const planSchema = z.object({
 });
 
 export async function setPlanAction(formData: FormData) {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const parsed = planSchema.safeParse({
     userId: formData.get("userId"),
     plan: formData.get("plan"),
@@ -132,15 +131,34 @@ export async function setPlanAction(formData: FormData) {
   const periodEnd =
     plan === "FREE" ? null : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-  await db.user.update({
+  const before = await db.user.findUniqueOrThrow({
     where: { id: userId },
-    data: {
-      plan,
-      creditPeriodEndsAt: periodEnd,
-    },
+    select: { plan: true },
   });
 
-  revalidatePath(`/users/${userId}`);
+  await db.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: userId },
+      data: {
+        plan,
+        creditPeriodEndsAt: periodEnd,
+      },
+    });
+    if (before.plan !== plan) {
+      await tx.planChange.create({
+        data: {
+          userId,
+          fromPlan: before.plan,
+          toPlan: plan,
+          reason: "admin-set-plan",
+          periodEndsAt: periodEnd,
+          changedByUserId: admin.user.id,
+        },
+      });
+    }
+  });
+
+  revalidatePath(userPath(userId));
   revalidatePath("/");
 }
 
@@ -165,7 +183,7 @@ const createUserSchema = z
   });
 
 export async function createUserAction(formData: FormData) {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const parsed = createUserSchema.safeParse({
     email: formData.get("email"),
     firstName: formData.get("firstName") || undefined,
@@ -199,34 +217,49 @@ export async function createUserAction(formData: FormData) {
         ? await hashPassword(data.password)
         : null;
 
-  const user = await db.user.create({
-    data: {
-      emailAdress: email,
-      firstName: data.firstName?.trim() || null,
-      lastName: data.lastName?.trim() || null,
-      accountType: data.accountType,
-      plan: data.plan,
-      credits: data.credits,
-      creditPeriodEndsAt: periodEnd,
-      passwordHash,
-    },
-  });
-
-  if (data.credits > 0) {
-    await db.creditTransaction.create({
+  const user = await db.$transaction(async (tx) => {
+    const created = await tx.user.create({
       data: {
-        userId: user.id,
-        amount: data.credits,
-        balanceAfter: data.credits,
-        reason: "GRANT",
-        referenceId: `admin-create:${user.id}`,
+        emailAdress: email,
+        firstName: data.firstName?.trim() || null,
+        lastName: data.lastName?.trim() || null,
+        accountType: data.accountType,
+        plan: data.plan,
+        credits: data.credits,
+        creditPeriodEndsAt: periodEnd,
+        passwordHash,
       },
     });
-  }
+
+    await tx.planChange.create({
+      data: {
+        userId: created.id,
+        fromPlan: null,
+        toPlan: data.plan,
+        reason: "admin-create",
+        periodEndsAt: periodEnd,
+        changedByUserId: admin.user.id,
+      },
+    });
+
+    if (data.credits > 0) {
+      await tx.creditTransaction.create({
+        data: {
+          userId: created.id,
+          amount: data.credits,
+          balanceAfter: data.credits,
+          reason: "GRANT",
+          referenceId: `admin-create:${created.id}`,
+        },
+      });
+    }
+
+    return created;
+  });
 
   revalidatePath("/users");
   revalidatePath("/");
-  redirect(`/users/${user.id}`);
+  redirect(userPath(user.id));
 }
 
 const banSchema = z.object({
@@ -367,13 +400,54 @@ export async function deleteUserAction(formData: FormData) {
   const ownedProjectIds = user.userToProjects.map((m) => m.projectId);
 
   await db.$transaction(async (tx) => {
+    // Hard-delete every project this user owns (and all nested project data).
     if (ownedProjectIds.length > 0) {
-      await tx.project.updateMany({
+      const meetings = await tx.meeting.findMany({
+        where: { projectId: { in: ownedProjectIds } },
+        select: { id: true },
+      });
+      const meetingIds = meetings.map((m) => m.id);
+      if (meetingIds.length > 0) {
+        await tx.issue.deleteMany({ where: { meetingId: { in: meetingIds } } });
+      }
+      await tx.meeting.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.question.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.questionThread.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.commit.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.sourceCodeEmbeddings.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.indexingJob.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.branchIndexState.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.projectInvite.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      await tx.userToProject.deleteMany({
+        where: { projectId: { in: ownedProjectIds } },
+      });
+      // Other users' ledger rows may reference these projects.
+      await tx.creditTransaction.updateMany({
+        where: { projectId: { in: ownedProjectIds } },
+        data: { projectId: null },
+      });
+      await tx.project.deleteMany({
         where: { id: { in: ownedProjectIds } },
-        data: { deletedAt: new Date() },
       });
     }
 
+    // Detach / remove remaining user-owned rows on shared projects.
     await tx.projectInvite.deleteMany({ where: { createdByUserId: userId } });
     await tx.userToProject.deleteMany({ where: { userId } });
     await tx.indexingJob.updateMany({
@@ -384,9 +458,14 @@ export async function deleteUserAction(formData: FormData) {
       where: { createdByUserId: userId },
       data: { createdByUserId: null },
     });
+    await tx.planChange.updateMany({
+      where: { changedByUserId: userId },
+      data: { changedByUserId: null },
+    });
     await tx.question.deleteMany({ where: { userId } });
     await tx.questionThread.deleteMany({ where: { userId } });
     await tx.creditTransaction.deleteMany({ where: { userId } });
+    await tx.planChange.deleteMany({ where: { userId } });
     await tx.userApiToken.deleteMany({ where: { userId } });
     await tx.userSettings.deleteMany({ where: { userId } });
     await tx.user.delete({ where: { id: userId } });

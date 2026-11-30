@@ -8,6 +8,7 @@ import {
   SearchForm,
 } from "@/components/ui";
 import { db } from "@/lib/db";
+import { userPath } from "@/lib/user-path";
 import { formatDate } from "@/lib/utils";
 
 export default async function ProjectsPage({
@@ -112,7 +113,7 @@ export default async function ProjectsPage({
                 <td className="px-4 py-3">
                   {owner ? (
                     <Link
-                      href={`/users/${owner.id}`}
+                      href={userPath(owner.id)}
                       className="hover:underline"
                     >
                       {owner.emailAdress}

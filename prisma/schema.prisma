@@ -115,6 +115,28 @@ model User {
     settings           UserSettings?
     apiTokens          UserApiToken[]
     creditTransactions CreditTransaction[]
+    planChanges        PlanChange[]        @relation("PlanChangeSubject")
+    planChangesMade    PlanChange[]        @relation("PlanChangeActor")
+}
+
+/// Admin / billing plan changes for audit (per-user plan history).
+model PlanChange {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+
+    fromPlan PlanTier?
+    toPlan   PlanTier
+    reason   String?
+    /// End of period set when the change was applied (if any).
+    periodEndsAt DateTime?
+
+    userId String
+    user   User   @relation("PlanChangeSubject", fields: [userId], references: [id], onDelete: Cascade)
+
+    changedByUserId String?
+    changedBy       User?   @relation("PlanChangeActor", fields: [changedByUserId], references: [id], onDelete: SetNull)
+
+    @@index([userId, createdAt])
 }
 
 enum ApiTokenProvider {

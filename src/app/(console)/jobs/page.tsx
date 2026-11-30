@@ -7,6 +7,7 @@ import {
   Panel,
 } from "@/components/ui";
 import { db } from "@/lib/db";
+import { userPath } from "@/lib/user-path";
 import { formatDate } from "@/lib/utils";
 
 export default async function JobsPage({
@@ -115,7 +116,7 @@ export default async function JobsPage({
               <td className="px-4 py-3 text-xs">
                 {job.triggeredBy ? (
                   <Link
-                    href={`/users/${job.triggeredBy.id}`}
+                    href={userPath(job.triggeredBy.id)}
                     className="hover:underline"
                   >
                     {job.triggeredBy.emailAdress}
