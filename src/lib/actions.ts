@@ -365,19 +365,36 @@ export async function resetDemoPasswordAction(formData: FormData) {
   revalidatePath(`/users/${parsed.data.userId}`);
 }
 
+function isNextRedirect(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "digest" in error &&
+    typeof (error as { digest?: unknown }).digest === "string" &&
+    String((error as { digest: string }).digest).startsWith("NEXT_REDIRECT")
+  );
+}
+
 export async function deleteUserAction(formData: FormData) {
   const admin = await requireAdmin();
   const userId = String(formData.get("userId") ?? "");
   const confirmEmail = String(formData.get("confirmEmail") ?? "")
     .trim()
     .toLowerCase();
-  if (!userId) throw new Error("Missing userId");
+
+  const fail = (message: string): never => {
+    // Always return to the list after a failed/ambiguous delete so we never
+    // land on a deleted user's detail page (404).
+    redirect(`/users?error=${encodeURIComponent(message)}`);
+  };
+
+  if (!userId) fail("Missing userId");
 
   if (userId === admin.user.id) {
-    throw new Error("Cannot delete your own admin account.");
+    fail("Cannot delete your own admin account.");
   }
 
-  const user = await db.user.findUniqueOrThrow({
+  const user = await db.user.findUnique({
     where: { id: userId },
     select: {
       emailAdress: true,
@@ -389,91 +406,126 @@ export async function deleteUserAction(formData: FormData) {
     },
   });
 
+  if (!user) fail("User not found (may already be deleted).");
+
   if (user.platformRole === "ADMIN") {
-    throw new Error("Cannot delete a platform admin.");
+    fail("Cannot delete a platform admin.");
   }
 
   if (confirmEmail !== user.emailAdress.toLowerCase()) {
-    throw new Error("Type the user email exactly to confirm deletion.");
+    fail("Type the user email exactly to confirm deletion.");
   }
 
   const ownedProjectIds = user.userToProjects.map((m) => m.projectId);
 
-  await db.$transaction(async (tx) => {
-    // Hard-delete every project this user owns (and all nested project data).
-    if (ownedProjectIds.length > 0) {
-      const meetings = await tx.meeting.findMany({
-        where: { projectId: { in: ownedProjectIds } },
-        select: { id: true },
-      });
-      const meetingIds = meetings.map((m) => m.id);
-      if (meetingIds.length > 0) {
-        await tx.issue.deleteMany({ where: { meetingId: { in: meetingIds } } });
-      }
-      await tx.meeting.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.question.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.questionThread.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.commit.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.sourceCodeEmbeddings.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.indexingJob.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.branchIndexState.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.projectInvite.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      await tx.userToProject.deleteMany({
-        where: { projectId: { in: ownedProjectIds } },
-      });
-      // Other users' ledger rows may reference these projects.
-      await tx.creditTransaction.updateMany({
-        where: { projectId: { in: ownedProjectIds } },
-        data: { projectId: null },
-      });
-      await tx.project.deleteMany({
-        where: { id: { in: ownedProjectIds } },
-      });
+  try {
+    await db.$transaction(
+      async (tx) => {
+        // Hard-delete every project this user owns (and all nested project data).
+        if (ownedProjectIds.length > 0) {
+          const meetings = await tx.meeting.findMany({
+            where: { projectId: { in: ownedProjectIds } },
+            select: { id: true },
+          });
+          const meetingIds = meetings.map((m) => m.id);
+          if (meetingIds.length > 0) {
+            await tx.issue.deleteMany({
+              where: { meetingId: { in: meetingIds } },
+            });
+          }
+          await tx.meeting.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.question.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.questionThread.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.commit.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.sourceCodeEmbeddings.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.indexingJob.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.branchIndexState.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.projectInvite.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          await tx.userToProject.deleteMany({
+            where: { projectId: { in: ownedProjectIds } },
+          });
+          // Other users' ledger rows may reference these projects.
+          await tx.creditTransaction.updateMany({
+            where: { projectId: { in: ownedProjectIds } },
+            data: { projectId: null },
+          });
+          await tx.project.deleteMany({
+            where: { id: { in: ownedProjectIds } },
+          });
+        }
+
+        // Detach / remove remaining user-owned rows on shared projects.
+        await tx.projectInvite.deleteMany({
+          where: { createdByUserId: userId },
+        });
+        await tx.userToProject.deleteMany({ where: { userId } });
+        await tx.indexingJob.updateMany({
+          where: { triggeredByUserId: userId },
+          data: { triggeredByUserId: null },
+        });
+        await tx.meeting.updateMany({
+          where: { createdByUserId: userId },
+          data: { createdByUserId: null },
+        });
+        await tx.planChange.updateMany({
+          where: { changedByUserId: userId },
+          data: { changedByUserId: null },
+        });
+        await tx.question.deleteMany({ where: { userId } });
+        await tx.questionThread.deleteMany({ where: { userId } });
+        await tx.creditTransaction.deleteMany({ where: { userId } });
+        await tx.planChange.deleteMany({ where: { userId } });
+        await tx.userApiToken.deleteMany({ where: { userId } });
+        await tx.userSettings.deleteMany({ where: { userId } });
+        await tx.user.delete({ where: { id: userId } });
+      },
+      {
+        // Large repos (embeddings) need headroom; pooler timeouts caused P2028.
+        maxWait: 20_000,
+        timeout: 120_000,
+      },
+    );
+  } catch (error) {
+    if (isNextRedirect(error)) throw error;
+
+    // P2028 / pooler glitches can throw after the row is already gone.
+    const stillThere = await db.user.findUnique({
+      where: { id: userId },
+      select: { id: true },
+    });
+    if (!stillThere) {
+      revalidatePath("/users");
+      revalidatePath("/");
+      redirect("/users?deleted=1");
     }
 
-    // Detach / remove remaining user-owned rows on shared projects.
-    await tx.projectInvite.deleteMany({ where: { createdByUserId: userId } });
-    await tx.userToProject.deleteMany({ where: { userId } });
-    await tx.indexingJob.updateMany({
-      where: { triggeredByUserId: userId },
-      data: { triggeredByUserId: null },
-    });
-    await tx.meeting.updateMany({
-      where: { createdByUserId: userId },
-      data: { createdByUserId: null },
-    });
-    await tx.planChange.updateMany({
-      where: { changedByUserId: userId },
-      data: { changedByUserId: null },
-    });
-    await tx.question.deleteMany({ where: { userId } });
-    await tx.questionThread.deleteMany({ where: { userId } });
-    await tx.creditTransaction.deleteMany({ where: { userId } });
-    await tx.planChange.deleteMany({ where: { userId } });
-    await tx.userApiToken.deleteMany({ where: { userId } });
-    await tx.userSettings.deleteMany({ where: { userId } });
-    await tx.user.delete({ where: { id: userId } });
-  });
+    console.error("[admin] deleteUser failed", userId, error);
+    const message =
+      error instanceof Error
+        ? error.message.slice(0, 280)
+        : "Delete failed. Try again.";
+    fail(message);
+  }
 
   revalidatePath("/users");
   revalidatePath("/");
-  redirect("/users");
+  redirect("/users?deleted=1");
 }
 
 export async function restoreProjectAction(formData: FormData) {

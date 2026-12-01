@@ -3,6 +3,7 @@
 import { Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { PasswordInput } from "@/components/password-input";
 import { createUserAction } from "@/lib/actions";
 
 export function AddUserButton() {
@@ -132,12 +133,11 @@ export function AddUserButton() {
                 <span className="text-[#696969]">
                   Password (required for DEMO)
                 </span>
-                <input
-                  name="password"
-                  type="password"
+                <PasswordInput
                   minLength={8}
+                  autoComplete="new-password"
                   placeholder="At least 8 characters"
-                  className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
+                  className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 pr-11 text-sm outline-none focus:border-[#141413]"
                 />
               </label>
               <div className="flex justify-end gap-2 sm:col-span-2 pt-1">

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { GitworkLogo } from "@/components/gitwork-logo";
+import { PasswordInput } from "@/components/password-input";
 import { loginAction } from "@/lib/actions";
 import { readAdminSession } from "@/lib/auth";
 
@@ -53,13 +54,7 @@ export default async function LoginPage({
             </label>
             <label className="block text-sm">
               <span className="text-[#696969]">Admin password</span>
-              <input
-                name="password"
-                type="password"
-                required
-                autoComplete="current-password"
-                className="mt-1 h-11 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-[#141413] outline-none focus:border-[#141413]"
-              />
+              <PasswordInput required autoComplete="current-password" />
             </label>
             <button
               type="submit"

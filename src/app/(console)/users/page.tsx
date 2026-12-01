@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { AddUserButton } from "@/components/add-user-modal";
+import { DeleteUserButton } from "@/components/delete-user-button";
 import {
   Badge,
   DataTable,
@@ -22,9 +23,15 @@ function banBadge(status: string) {
 export default async function UsersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; type?: string; ban?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    type?: string;
+    ban?: string;
+    deleted?: string;
+    error?: string;
+  }>;
 }) {
-  const { q, type, ban } = await searchParams;
+  const { q, type, ban, deleted, error } = await searchParams;
   const query = q?.trim();
 
   const users = await db.user.findMany({
@@ -78,6 +85,17 @@ export default async function UsersPage({
         }
       />
 
+      {deleted ? (
+        <p className="mb-4 rounded-xl border border-[#cfe8d6] bg-[#e8f3ec] px-4 py-3 text-sm text-[#1f6b3a]">
+          User deleted.
+        </p>
+      ) : null}
+      {error ? (
+        <p className="mb-4 rounded-xl border border-[#f3cfc9] bg-[#fdecea] px-4 py-3 text-sm text-[#8a1f11]">
+          {error}
+        </p>
+      ) : null}
+
       <div className="mb-4 flex flex-wrap gap-2 text-xs">
         <Link
           href="/users"
@@ -121,6 +139,7 @@ export default async function UsersPage({
             "Projects",
             "Status",
             "Joined",
+            "Actions",
           ]}
         >
           {users.map((user) => (
@@ -160,6 +179,16 @@ export default async function UsersPage({
               <td className="px-4 py-3">{banBadge(user.banStatus)}</td>
               <td className="px-4 py-3 text-[#696969]">
                 {formatDate(user.createdAt)}
+              </td>
+              <td className="px-4 py-3">
+                {user.platformRole === "ADMIN" ? (
+                  <span className="text-xs text-[#696969]">—</span>
+                ) : (
+                  <DeleteUserButton
+                    userId={user.id}
+                    email={user.emailAdress}
+                  />
+                )}
               </td>
             </tr>
           ))}

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { PasswordInput } from "@/components/password-input";
 import { Badge, DataTable, PageHeader, Panel } from "@/components/ui";
 import {
   clearBanAction,
@@ -36,10 +37,13 @@ function jobBadge(status: string) {
 
 export default async function UserDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ error?: string }>;
 }) {
   const id = resolveUserIdParam((await params).id);
+  const { error: actionError } = await searchParams;
 
   const user = await db.user.findUnique({
     where: { id },
@@ -328,12 +332,11 @@ export default async function UserDetailPage({
               <h3 className="text-sm font-medium">Reset demo password</h3>
               <label className="block text-sm">
                 <span className="text-[#696969]">New password</span>
-                <input
-                  name="password"
-                  type="password"
-                  minLength={8}
+                <PasswordInput
                   required
-                  className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 text-sm outline-none focus:border-[#141413]"
+                  minLength={8}
+                  autoComplete="new-password"
+                  className="mt-1 h-10 w-full rounded-xl border border-[#d1cdc7] bg-white px-3 pr-11 text-sm outline-none focus:border-[#141413]"
                 />
               </label>
               <button
@@ -347,6 +350,7 @@ export default async function UserDetailPage({
 
           {!isAdmin ? (
             <form
+              id="danger"
               action={deleteUserAction}
               className="mt-6 space-y-3 border-t border-[#d1cdc7] pt-5"
             >
@@ -354,6 +358,11 @@ export default async function UserDetailPage({
               <h3 className="text-sm font-medium text-[#8a1f11]">
                 Delete user
               </h3>
+              {actionError ? (
+                <p className="rounded-lg bg-[#fdecea] px-3 py-2 text-sm text-[#8a1f11]">
+                  {actionError}
+                </p>
+              ) : null}
               <p className="text-xs text-[#696969]">
                 Permanently deletes this account and all related data
                 (owned projects, embeddings, questions, meetings, credits,
