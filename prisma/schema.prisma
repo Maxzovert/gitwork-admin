@@ -43,6 +43,7 @@ enum CreditReason {
     DIGEST
     CHANGELOG
     COMMIT_SUMMARY
+    PR_ANALYSIS
     GRANT
     REFUND
     PLAN_ALLOTMENT
