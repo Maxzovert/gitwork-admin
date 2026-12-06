@@ -7,6 +7,10 @@ import {
   softDeleteProjectAction,
 } from "@/lib/actions";
 import { db } from "@/lib/db";
+import {
+  summarizeArchitecture,
+  summarizePrAnalysis,
+} from "@/lib/feature-insights";
 import { userPath } from "@/lib/user-path";
 import { formatDate, formatNumber } from "@/lib/utils";
 
@@ -32,6 +36,10 @@ export default async function ProjectDetailPage({
         take: 20,
       },
       branchIndexStates: true,
+      pullRequestAnalyses: {
+        orderBy: { generatedAt: "desc" },
+        take: 20,
+      },
       creditTransactions: {
         orderBy: { createdAt: "desc" },
         take: 20,
@@ -47,6 +55,7 @@ export default async function ProjectDetailPage({
           commit: true,
           creditTransactions: true,
           indexingJobs: true,
+          pullRequestAnalyses: true,
         },
       },
     },
@@ -59,6 +68,12 @@ export default async function ProjectDetailPage({
     _sum: { amount: true },
   });
   const spentOnProject = Math.abs(projectSpend._sum.amount ?? 0);
+  const architecture = summarizeArchitecture(project.architecture);
+  const architectureStale = Boolean(
+    project.architectureCommitSha &&
+      project.lastIndexedCommitSha &&
+      project.architectureCommitSha !== project.lastIndexedCommitSha,
+  );
 
   return (
     <>
@@ -243,6 +258,119 @@ export default async function ProjectDetailPage({
                 </td>
               </tr>
             ))}
+          </DataTable>
+        </Panel>
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Panel className="p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-medium">Architecture analysis</h2>
+            {architecture ? (
+              architectureStale ? (
+                <Badge tone="warn">Stale</Badge>
+              ) : (
+                <Badge tone="good">Current</Badge>
+              )
+            ) : (
+              <Badge>Not run</Badge>
+            )}
+          </div>
+          {architecture ? (
+            <dl className="mt-4 space-y-2 text-sm">
+              <div className="flex justify-between gap-4">
+                <dt className="text-[#696969]">Generated</dt>
+                <dd>{formatDate(project.architectureGeneratedAt)}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[#696969]">At commit</dt>
+                <dd className="font-mono text-xs">
+                  {project.architectureCommitSha?.slice(0, 10) ?? "—"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[#696969]">Modules</dt>
+                <dd className="tabular-nums">{architecture.modules}</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[#696969]">Risks</dt>
+                <dd className="flex gap-1">
+                  <Badge tone="bad">{architecture.risks.high} high</Badge>
+                  <Badge tone="warn">{architecture.risks.medium} med</Badge>
+                  <Badge>{architecture.risks.low} low</Badge>
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="text-[#696969]">GitHub issues opened</dt>
+                <dd className="tabular-nums">{architecture.issuesOpened}</dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="mt-3 text-sm text-[#696969]">
+              No architecture analysis generated for this project.
+            </p>
+          )}
+        </Panel>
+
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">
+              Deep PR analyses ({project._count.pullRequestAnalyses})
+            </h2>
+          </div>
+          <DataTable headers={["PR", "Depth", "Risks", "Tests", "Generated"]}>
+            {project.pullRequestAnalyses.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="px-4 py-6 text-sm text-[#696969]">
+                  No deep PR analyses yet.
+                </td>
+              </tr>
+            ) : (
+              project.pullRequestAnalyses.map((analysis) => {
+                const summary = summarizePrAnalysis(analysis.result);
+                return (
+                  <tr
+                    key={analysis.id}
+                    className="border-b border-[#d1cdc7] last:border-0"
+                  >
+                    <td className="px-4 py-3">
+                      <a
+                        href={`${project.githubUrl.replace(/\.git$/, "").replace(/\/$/, "")}/pull/${analysis.prNumber}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="hover:underline"
+                      >
+                        #{analysis.prNumber}
+                      </a>
+                      <p className="font-mono text-xs text-[#696969]">
+                        {analysis.headSha.slice(0, 7)}
+                      </p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <Badge tone={analysis.depth === "full" ? "accent" : "neutral"}>
+                        {analysis.depth === "full" ? "Plus" : "Pro"}
+                      </Badge>
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      {summary.highRisks > 0 ? (
+                        <Badge tone="bad">{summary.highRisks} high</Badge>
+                      ) : null}
+                      <span className="ml-1 text-[#696969]">
+                        {summary.totalRisks} total
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 tabular-nums text-xs">
+                      {analysis.depth === "full"
+                        ? `${summary.missingTests} missing`
+                        : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-[#696969]">
+                      {formatDate(analysis.generatedAt)}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
           </DataTable>
         </Panel>
       </div>

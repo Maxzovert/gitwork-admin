@@ -13,6 +13,12 @@ import {
   setPlanAction,
 } from "@/lib/actions";
 import { db } from "@/lib/db";
+import {
+  FEATURE_REASONS,
+  FEATURE_REASON_VALUES,
+  featureLabel,
+  summarizeArchitecture,
+} from "@/lib/feature-insights";
 import { resolveUserIdParam, userPath } from "@/lib/user-path";
 import { formatDate, formatNumber } from "@/lib/utils";
 
@@ -21,6 +27,43 @@ function banBadge(status: string) {
   if (status === "TEMP_BANNED") return <Badge tone="warn">Temp ban</Badge>;
   if (status === "PERMANENT") return <Badge tone="bad">Permanent</Badge>;
   return <Badge tone="good">Active</Badge>;
+}
+
+function ArchitectureCell({
+  project,
+}: {
+  project: {
+    architecture: unknown;
+    architectureGeneratedAt: Date | null;
+    architectureCommitSha: string | null;
+    lastIndexedCommitSha: string | null;
+  };
+}) {
+  const summary = summarizeArchitecture(project.architecture);
+  if (!summary) return <span className="text-xs text-[#696969]">Not run</span>;
+
+  const stale =
+    project.architectureCommitSha &&
+    project.lastIndexedCommitSha &&
+    project.architectureCommitSha !== project.lastIndexedCommitSha;
+
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-1">
+        {summary.risks.high > 0 ? (
+          <Badge tone="bad">{summary.risks.high} high</Badge>
+        ) : null}
+        {summary.risks.medium > 0 ? (
+          <Badge tone="warn">{summary.risks.medium} med</Badge>
+        ) : null}
+        {stale ? <Badge tone="neutral">Stale</Badge> : null}
+      </div>
+      <p className="text-xs text-[#696969]">
+        {formatDate(project.architectureGeneratedAt)}
+        {summary.issuesOpened ? ` · ${summary.issuesOpened} issues` : ""}
+      </p>
+    </div>
+  );
 }
 
 function jobBadge(status: string) {
@@ -57,7 +100,11 @@ export default async function UserDetailPage({
               githubUrl: true,
               deletedAt: true,
               lastIndexedAt: true,
+              lastIndexedCommitSha: true,
               activeBranch: true,
+              architecture: true,
+              architectureGeneratedAt: true,
+              architectureCommitSha: true,
             },
           },
         },
@@ -118,6 +165,46 @@ export default async function UserDetailPage({
       _sum: { amount: true },
     }),
   ]);
+
+  const projectIds = user.userToProjects.map((m) => m.project.id);
+
+  const [featureUsage, recentFeatureTx, prAnalysesByProject] =
+    await Promise.all([
+      db.creditTransaction.groupBy({
+        by: ["reason"],
+        where: {
+          userId: id,
+          reason: { in: [...FEATURE_REASON_VALUES] },
+          amount: { lt: 0 },
+        },
+        _sum: { amount: true },
+        _count: { _all: true },
+        _max: { createdAt: true },
+      }),
+      db.creditTransaction.findMany({
+        where: {
+          userId: id,
+          reason: { in: [...FEATURE_REASON_VALUES] },
+          amount: { lt: 0 },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 15,
+        include: { project: { select: { id: true, name: true } } },
+      }),
+      projectIds.length
+        ? db.pullRequestAnalysis.groupBy({
+            by: ["projectId"],
+            where: { projectId: { in: projectIds } },
+            _count: { _all: true },
+            _max: { generatedAt: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+  const usageByReason = new Map(featureUsage.map((row) => [row.reason, row]));
+  const prAnalysisCount = new Map(
+    prAnalysesByProject.map((row) => [row.projectId, row._count._all]),
+  );
 
   const isAdmin = user.platformRole === "ADMIN";
   const isDemo = user.accountType === "DEMO";
@@ -464,6 +551,91 @@ export default async function UserDetailPage({
         </Panel>
       </div>
 
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">Feature usage</h2>
+            <p className="mt-0.5 text-xs text-[#696969]">
+              Paid AI runs. Cached deep PR analyses cost nothing and are not
+              counted here.
+            </p>
+          </div>
+          <DataTable headers={["Feature", "Runs", "Credits", "Last used"]}>
+            {FEATURE_REASONS.map((feature) => {
+              const row = usageByReason.get(feature.reason);
+              return (
+                <tr
+                  key={feature.reason}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3">{feature.label}</td>
+                  <td className="px-4 py-3 tabular-nums">
+                    {formatNumber(row?._count._all ?? 0)}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums text-rose-700">
+                    {formatNumber(Math.abs(row?._sum.amount ?? 0))}
+                  </td>
+                  <td className="px-4 py-3 text-[#696969]">
+                    {row?._max.createdAt
+                      ? formatDate(row._max.createdAt)
+                      : "Never"}
+                  </td>
+                </tr>
+              );
+            })}
+          </DataTable>
+        </Panel>
+
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">Recent feature runs</h2>
+          </div>
+          <DataTable headers={["When", "Feature", "Project", "Credits"]}>
+            {recentFeatureTx.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="px-4 py-6 text-sm text-[#696969]">
+                  No architecture, PR, or release runs yet.
+                </td>
+              </tr>
+            ) : (
+              recentFeatureTx.map((tx) => (
+                <tr
+                  key={tx.id}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3 text-[#696969]">
+                    {formatDate(tx.createdAt)}
+                  </td>
+                  <td className="px-4 py-3">
+                    <Badge>{featureLabel(tx.reason)}</Badge>
+                    {tx.referenceId?.startsWith("pr:") ? (
+                      <span className="ml-1.5 font-mono text-xs text-[#696969]">
+                        #{tx.referenceId.slice(3)}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="px-4 py-3">
+                    {tx.project ? (
+                      <Link
+                        href={`/projects/${tx.project.id}`}
+                        className="hover:underline"
+                      >
+                        {tx.project.name}
+                      </Link>
+                    ) : (
+                      <span className="text-[#696969]">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums text-rose-700">
+                    {formatNumber(Math.abs(tx.amount))}
+                  </td>
+                </tr>
+              ))
+            )}
+          </DataTable>
+        </Panel>
+      </div>
+
       <Panel className="mt-6">
         <div className="flex items-center justify-between border-b border-[#d1cdc7] px-4 py-3">
           <h2 className="text-sm font-medium">
@@ -523,11 +695,13 @@ export default async function UserDetailPage({
           <div className="border-b border-[#d1cdc7] px-4 py-3">
             <h2 className="text-sm font-medium">Projects</h2>
           </div>
-          <DataTable headers={["Project", "Role", "Branch", "Status"]}>
+          <DataTable
+            headers={["Project", "Role", "Architecture", "PR analyses", "Status"]}
+          >
             {user.userToProjects.length === 0 ? (
               <tr>
                 <td
-                  colSpan={4}
+                  colSpan={5}
                   className="px-4 py-6 text-sm text-[#696969]"
                 >
                   No projects.
@@ -551,8 +725,11 @@ export default async function UserDetailPage({
                     </p>
                   </td>
                   <td className="px-4 py-3">{m.role}</td>
-                  <td className="px-4 py-3 font-mono text-xs">
-                    {m.project.activeBranch ?? "—"}
+                  <td className="px-4 py-3">
+                    <ArchitectureCell project={m.project} />
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    {formatNumber(prAnalysisCount.get(m.project.id) ?? 0)}
                   </td>
                   <td className="px-4 py-3">
                     {m.project.deletedAt ? (
