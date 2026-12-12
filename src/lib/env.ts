@@ -18,5 +18,9 @@ export function getAdminPassword() {
 }
 
 export function getSessionSecret() {
-  return required("ADMIN_SESSION_SECRET");
+  const secret = required("ADMIN_SESSION_SECRET");
+  if (secret.length < 32) {
+    throw new Error("ADMIN_SESSION_SECRET must be at least 32 characters");
+  }
+  return secret;
 }

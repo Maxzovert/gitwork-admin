@@ -4,6 +4,7 @@
 generator client {
     provider        = "prisma-client-js"
     output          = "../src/generated/prisma"
+    // native = local/CI (e.g. GitHub Actions debian); rhel = Vercel Node runtime
     binaryTargets   = ["native", "rhel-openssl-3.0.x"]
     previewFeatures = ["postgresqlExtensions"]
 }
@@ -105,13 +106,27 @@ model User {
     bannedAt    DateTime?
     /// When TEMP_BANNED, access is restored automatically after this timestamp.
     banExpiresAt DateTime?
-    /// bcrypt hash for DEMO (and admin-seeded password) accounts.
+    /// bcrypt hash for email/password (and admin-seeded) accounts.
     passwordHash String?
+
+    /// AES-GCM encrypted TOTP secret (JSON EncryptedSecret). Null until setup begins.
+    totpSecretEnc String?
+    totpEnabled   Boolean   @default(false)
+    totpEnabledAt DateTime?
+    /// JSON array of bcrypt hashes for one-time backup codes.
+    totpBackupCodes Json?
+
+    /// ISO 3166-1 alpha-2. Drives billing currency (null → detect / USD default).
+    preferredCountry String? @db.VarChar(2)
+
+    /// Incremented on ban / password reset to invalidate app JWTs.
+    sessionVersion Int @default(0)
 
     userToProjects     userToProject[]
     questionsAsked     Question[]
     questionThreads    QuestionThread[]
     invitesCreated     ProjectInvite[]
+    paymentOrders      PaymentOrder[]
     meetingsCreated    Meeting[]
     indexingJobs       IndexingJob[]
     settings           UserSettings?
@@ -119,6 +134,8 @@ model User {
     creditTransactions CreditTransaction[]
     planChanges        PlanChange[]        @relation("PlanChangeSubject")
     planChangesMade    PlanChange[]        @relation("PlanChangeActor")
+    offers             Offer[]
+    couponRedemptions  CouponRedemption[]
 }
 
 /// Admin / billing plan changes for audit (per-user plan history).
@@ -175,6 +192,10 @@ model UserApiToken {
     ciphertext String
     iv         String
     authTag    String
+    /// Encryption key version for rotation (AAD-bound).
+    keyVersion Int @default(1)
+    /// GitHub login verified at save time (optional).
+    githubLogin String?
 
     userId String
     user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -271,6 +292,164 @@ model CreditTransaction {
 
     @@index([userId, createdAt])
     @@index([projectId])
+    @@index([referenceId])
+}
+
+enum PaymentProviderKind {
+    STRIPE
+    RAZORPAY
+    CASHFREE
+    PADDLE
+}
+
+enum PaymentOrderKind {
+    CREDITS
+    PLAN
+}
+
+enum PaymentOrderStatus {
+    PENDING
+    PAID
+    FULFILLED
+    FAILED
+    CANCELLED
+}
+
+/// Canonical local order — fulfillment never trusts provider metadata alone.
+model PaymentOrder {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    provider   PaymentProviderKind
+    /// Provider checkout / payment id (e.g. Stripe session id). Unique per provider.
+    externalId String?
+    /// Provider webhook / event id for delivery idempotency.
+    providerEventId String?
+
+    kind       PaymentOrderKind
+    status     PaymentOrderStatus @default(PENDING)
+
+    productId  String
+    /// Expected amount in minor units (cents/paise) after discounts.
+    amountMinor Int
+    /// Catalog price before offer/coupon.
+    originalAmountMinor Int?
+    discountMinor       Int     @default(0)
+    currency   String @db.VarChar(3)
+    /// For CREDITS: credits to grant. For PLAN: ignored (use planTier).
+    credits    Int?
+    planTier   PlanTier?
+
+    offerId    String?
+    offer      Offer?  @relation(fields: [offerId], references: [id], onDelete: SetNull)
+    couponId   String?
+    coupon     Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
+    couponCode String?
+
+    userId String
+    user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    fulfilledAt DateTime?
+
+    @@unique([provider, externalId])
+    @@unique([provider, providerEventId])
+    @@index([userId, createdAt])
+    @@index([status])
+    @@index([offerId])
+    @@index([couponId])
+}
+
+enum DiscountType {
+    PERCENT
+    FIXED
+}
+
+enum OfferScope {
+    ALL
+    PLANS
+    CREDITS
+}
+
+/// Admin-managed promo shown in Gitwork payments (auto-applied when eligible).
+model Offer {
+    id          String   @id @default(cuid())
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+
+    title       String
+    description String?
+    badgeLabel  String?
+    active      Boolean  @default(true)
+    priority    Int      @default(0)
+
+    discountType  DiscountType
+    /// PERCENT: 1–100. FIXED: minor units in `fixedCurrency`.
+    discountValue Int
+    fixedCurrency String? @db.VarChar(3)
+
+    scope      OfferScope @default(ALL)
+    /// Empty = every product in scope. Else catalog ids (pro_30d, topup_50k, …).
+    productIds String[]   @default([])
+
+    /// When set, only this user sees/gets the offer.
+    userId String?
+    user   User?   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    startsAt DateTime?
+    endsAt   DateTime?
+
+    paymentOrders PaymentOrder[]
+
+    @@index([active, priority])
+    @@index([userId])
+    @@index([startsAt, endsAt])
+}
+
+/// Admin-managed coupon codes entered at checkout.
+model Coupon {
+    id          String   @id @default(cuid())
+    createdAt   DateTime @default(now())
+    updatedAt   DateTime @updatedAt
+
+    code        String   @unique
+    description String?
+    active      Boolean  @default(true)
+
+    discountType  DiscountType
+    discountValue Int
+    fixedCurrency String? @db.VarChar(3)
+
+    scope      OfferScope @default(ALL)
+    productIds String[]   @default([])
+
+    maxRedemptions Int?
+    maxPerUser     Int      @default(1)
+    redemptionCount Int     @default(0)
+
+    startsAt DateTime?
+    endsAt   DateTime?
+
+    redemptions   CouponRedemption[]
+    paymentOrders PaymentOrder[]
+
+    @@index([active])
+    @@index([startsAt, endsAt])
+}
+
+model CouponRedemption {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+
+    couponId String
+    coupon   Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+    userId   String
+    user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+    orderId  String?
+
+    @@index([couponId, userId])
+    @@index([userId])
+    @@unique([couponId, orderId])
 }
 
 model userToProject {
@@ -457,4 +636,25 @@ model Issue {
 enum MeetingStatus {
     PROCESSING
     COMPLETED
+}
+
+/// One Gemini Developer API call. Cost is a paid-tier list-price estimate, not an invoice.
+model GeminiApiUsage {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+
+    model        String
+    purpose      String
+    promptTokens Int     @default(0)
+    outputTokens Int     @default(0)
+    totalTokens  Int     @default(0)
+    /// Micro-USD. 1 USD = 1_000_000.
+    costMicroUsd Int     @default(0)
+    /// True when token counts were estimated because the API omitted usage.
+    estimated    Boolean @default(false)
+    ok           Boolean @default(true)
+
+    @@index([createdAt])
+    @@index([model])
+    @@index([purpose])
 }

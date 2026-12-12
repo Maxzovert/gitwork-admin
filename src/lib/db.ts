@@ -1,7 +1,7 @@
 import { PrismaClient } from "@/generated/prisma";
 
 const globalForPrisma = globalThis as unknown as {
-  prismaAdminV2: PrismaClient | undefined;
+  prismaAdminV3: PrismaClient | undefined;
 };
 
 /**
@@ -12,7 +12,7 @@ const datasourceUrl =
   process.env.DIRECT_URL?.trim() || process.env.DATABASE_URL?.trim();
 
 export const db =
-  globalForPrisma.prismaAdminV2 ??
+  globalForPrisma.prismaAdminV3 ??
   new PrismaClient({
     datasources: datasourceUrl ? { db: { url: datasourceUrl } } : undefined,
     log:
@@ -22,5 +22,5 @@ export const db =
   });
 
 if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prismaAdminV2 = db;
+  globalForPrisma.prismaAdminV3 = db;
 }

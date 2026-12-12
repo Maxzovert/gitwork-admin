@@ -303,15 +303,30 @@ export async function setBanAction(formData: FormData) {
     }
   }
 
-  await db.user.update({
+  const updated = await db.user.update({
     where: { id: userId },
     data: {
       banStatus,
       banReason: banReason?.trim() || null,
       bannedAt: new Date(),
       banExpiresAt,
+      sessionVersion: { increment: 1 },
     },
+    select: { sessionVersion: true },
   });
+
+  const { getRedis, REDIS_KEYS } = await import("@/lib/redis");
+  const redis = getRedis();
+  if (redis) {
+    await redis
+      .set(REDIS_KEYS.sessionVersion(userId), updated.sessionVersion, {
+        ex: 60 * 60 * 24 * 30,
+      })
+      .catch(() => undefined);
+    await redis
+      .set(REDIS_KEYS.ban(userId), "1", { ex: 60 * 60 })
+      .catch(() => undefined);
+  }
 
   revalidatePath(`/users/${userId}`);
   revalidatePath("/users");
@@ -331,6 +346,12 @@ export async function clearBanAction(formData: FormData) {
       banExpiresAt: null,
     },
   });
+
+  const { getRedis, REDIS_KEYS } = await import("@/lib/redis");
+  const redis = getRedis();
+  if (redis) {
+    await redis.del(REDIS_KEYS.ban(userId)).catch(() => undefined);
+  }
 
   revalidatePath(`/users/${userId}`);
   revalidatePath("/users");
@@ -357,10 +378,26 @@ export async function resetDemoPasswordAction(formData: FormData) {
     throw new Error("Password reset is only available for demo accounts.");
   }
 
-  await db.user.update({
+  const updated = await db.user.update({
     where: { id: parsed.data.userId },
-    data: { passwordHash: await hashPassword(parsed.data.password) },
+    data: {
+      passwordHash: await hashPassword(parsed.data.password),
+      sessionVersion: { increment: 1 },
+    },
+    select: { sessionVersion: true },
   });
+
+  const { getRedis, REDIS_KEYS } = await import("@/lib/redis");
+  const redis = getRedis();
+  if (redis) {
+    await redis
+      .set(
+        REDIS_KEYS.sessionVersion(parsed.data.userId),
+        updated.sessionVersion,
+        { ex: 60 * 60 * 24 * 30 },
+      )
+      .catch(() => undefined);
+  }
 
   revalidatePath(`/users/${parsed.data.userId}`);
 }
@@ -554,4 +591,219 @@ export async function softDeleteProjectAction(formData: FormData) {
 
   revalidatePath(`/projects/${projectId}`);
   revalidatePath("/projects");
+}
+
+function parseProductIds(raw: FormDataEntryValue | null) {
+  const text = String(raw ?? "")
+    .split(/[\s,]+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return [...new Set(text)];
+}
+
+function parseOptionalDate(raw: FormDataEntryValue | null) {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw new Error("Invalid date");
+  return date;
+}
+
+const offerSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).optional(),
+  badgeLabel: z.string().trim().max(40).optional(),
+  active: z.coerce.boolean().optional(),
+  priority: z.coerce.number().int().min(0).max(1000).default(0),
+  discountType: z.enum(["PERCENT", "FIXED"]),
+  discountValue: z.coerce.number().int().positive().max(10_000_000),
+  fixedCurrency: z.enum(["usd", "inr", "eur", "gbp"]).optional(),
+  scope: z.enum(["ALL", "PLANS", "CREDITS"]).default("ALL"),
+  productIds: z.array(z.string()).default([]),
+  userEmail: z.string().trim().email().optional().or(z.literal("")),
+  startsAt: z.date().nullable().optional(),
+  endsAt: z.date().nullable().optional(),
+});
+
+export async function createOfferAction(formData: FormData) {
+  await requireAdmin();
+  const discountType = String(formData.get("discountType") ?? "PERCENT");
+  const parsed = offerSchema.safeParse({
+    title: formData.get("title"),
+    description: String(formData.get("description") ?? "").trim() || undefined,
+    badgeLabel: String(formData.get("badgeLabel") ?? "").trim() || undefined,
+    active: formData.get("active") === "on" || formData.get("active") === "true",
+    priority: formData.get("priority") || 0,
+    discountType,
+    discountValue: formData.get("discountValue"),
+    fixedCurrency:
+      discountType === "FIXED"
+        ? String(formData.get("fixedCurrency") ?? "usd").toLowerCase()
+        : undefined,
+    scope: formData.get("scope") || "ALL",
+    productIds: parseProductIds(formData.get("productIds")),
+    userEmail: String(formData.get("userEmail") ?? "").trim(),
+    startsAt: parseOptionalDate(formData.get("startsAt")),
+    endsAt: parseOptionalDate(formData.get("endsAt")),
+  });
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message ?? "Invalid offer");
+  }
+
+  const data = parsed.data;
+  if (data.discountType === "PERCENT" && data.discountValue > 100) {
+    throw new Error("Percent discount must be 1–100");
+  }
+  if (data.discountType === "FIXED" && !data.fixedCurrency) {
+    throw new Error("Fixed offers need a currency");
+  }
+
+  let userId: string | null = null;
+  if (data.userEmail) {
+    const user = await db.user.findUnique({
+      where: { emailAdress: data.userEmail.toLowerCase() },
+      select: { id: true },
+    });
+    if (!user) throw new Error("No user found for that email");
+    userId = user.id;
+  }
+
+  await db.offer.create({
+    data: {
+      title: data.title,
+      description: data.description,
+      badgeLabel: data.badgeLabel,
+      active: data.active ?? true,
+      priority: data.priority,
+      discountType: data.discountType,
+      discountValue: data.discountValue,
+      fixedCurrency: data.discountType === "FIXED" ? data.fixedCurrency : null,
+      scope: data.scope,
+      productIds: data.productIds,
+      userId,
+      startsAt: data.startsAt ?? null,
+      endsAt: data.endsAt ?? null,
+    },
+  });
+
+  revalidatePath("/offers");
+  redirect("/offers?created=offer");
+}
+
+export async function toggleOfferAction(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id") ?? "");
+  const active = String(formData.get("active") ?? "") === "true";
+  if (!id) throw new Error("Missing offer id");
+  await db.offer.update({ where: { id }, data: { active } });
+  revalidatePath("/offers");
+}
+
+export async function deleteOfferAction(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id") ?? "");
+  if (!id) throw new Error("Missing offer id");
+  await db.offer.delete({ where: { id } });
+  revalidatePath("/offers");
+}
+
+const couponSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(3)
+    .max(40)
+    .transform((value) => value.toUpperCase().replace(/\s+/g, "")),
+  description: z.string().trim().max(500).optional(),
+  active: z.coerce.boolean().optional(),
+  discountType: z.enum(["PERCENT", "FIXED"]),
+  discountValue: z.coerce.number().int().positive().max(10_000_000),
+  fixedCurrency: z.enum(["usd", "inr", "eur", "gbp"]).optional(),
+  scope: z.enum(["ALL", "PLANS", "CREDITS"]).default("ALL"),
+  productIds: z.array(z.string()).default([]),
+  maxRedemptions: z.coerce.number().int().positive().max(1_000_000).optional(),
+  maxPerUser: z.coerce.number().int().positive().max(100).default(1),
+  startsAt: z.date().nullable().optional(),
+  endsAt: z.date().nullable().optional(),
+});
+
+export async function createCouponAction(formData: FormData) {
+  await requireAdmin();
+  const discountType = String(formData.get("discountType") ?? "PERCENT");
+  const maxRedemptionsRaw = String(formData.get("maxRedemptions") ?? "").trim();
+  const parsed = couponSchema.safeParse({
+    code: formData.get("code"),
+    description: String(formData.get("description") ?? "").trim() || undefined,
+    active: formData.get("active") === "on" || formData.get("active") === "true",
+    discountType,
+    discountValue: formData.get("discountValue"),
+    fixedCurrency:
+      discountType === "FIXED"
+        ? String(formData.get("fixedCurrency") ?? "usd").toLowerCase()
+        : undefined,
+    scope: formData.get("scope") || "ALL",
+    productIds: parseProductIds(formData.get("productIds")),
+    maxRedemptions: maxRedemptionsRaw ? maxRedemptionsRaw : undefined,
+    maxPerUser: formData.get("maxPerUser") || 1,
+    startsAt: parseOptionalDate(formData.get("startsAt")),
+    endsAt: parseOptionalDate(formData.get("endsAt")),
+  });
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message ?? "Invalid coupon");
+  }
+
+  const data = parsed.data;
+  if (data.discountType === "PERCENT" && data.discountValue > 100) {
+    throw new Error("Percent discount must be 1–100");
+  }
+
+  try {
+    await db.coupon.create({
+      data: {
+        code: data.code,
+        description: data.description,
+        active: data.active ?? true,
+        discountType: data.discountType,
+        discountValue: data.discountValue,
+        fixedCurrency:
+          data.discountType === "FIXED" ? data.fixedCurrency : null,
+        scope: data.scope,
+        productIds: data.productIds,
+        maxRedemptions: data.maxRedemptions ?? null,
+        maxPerUser: data.maxPerUser,
+        startsAt: data.startsAt ?? null,
+        endsAt: data.endsAt ?? null,
+      },
+    });
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "P2002"
+    ) {
+      throw new Error("That coupon code already exists");
+    }
+    throw error;
+  }
+
+  revalidatePath("/offers");
+  redirect("/offers?created=coupon");
+}
+
+export async function toggleCouponAction(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id") ?? "");
+  const active = String(formData.get("active") ?? "") === "true";
+  if (!id) throw new Error("Missing coupon id");
+  await db.coupon.update({ where: { id }, data: { active } });
+  revalidatePath("/offers");
+}
+
+export async function deleteCouponAction(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id") ?? "");
+  if (!id) throw new Error("Missing coupon id");
+  await db.coupon.delete({ where: { id } });
+  revalidatePath("/offers");
 }

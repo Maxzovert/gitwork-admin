@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Badge, DataTable, PageHeader, Panel, StatCard } from "@/components/ui";
 import { db } from "@/lib/db";
 import { userPath } from "@/lib/user-path";
-import { formatDate, formatNumber } from "@/lib/utils";
+import { formatDate, formatNumber, formatUsdFromMicro } from "@/lib/utils";
 
 export default async function OverviewPage() {
   const [
@@ -17,6 +17,7 @@ export default async function OverviewPage() {
     processingJobs,
     recentJobs,
     recentUsers,
+    geminiMonth,
   ] = await Promise.all([
     db.user.count(),
     db.project.count(),
@@ -45,6 +46,14 @@ export default async function OverviewPage() {
         banStatus: true,
         accountType: true,
       },
+    }),
+    db.geminiApiUsage.aggregate({
+      where: {
+        createdAt: { gte: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) },
+        ok: true,
+      },
+      _sum: { costMicroUsd: true, totalTokens: true },
+      _count: true,
     }),
   ]);
 
@@ -76,6 +85,13 @@ export default async function OverviewPage() {
           value={formatNumber(failedJobs)}
           hint="See indexing on each user/project"
         />
+        <Link href="/usage" className="block">
+          <StatCard
+            label="Gemini, 30 days"
+            value={formatUsdFromMicro(geminiMonth._sum.costMicroUsd ?? 0)}
+            hint={`${formatNumber(geminiMonth._count)} calls · paid-tier estimate`}
+          />
+        </Link>
       </div>
 
       <div className="mt-8 grid gap-6 lg:grid-cols-2">

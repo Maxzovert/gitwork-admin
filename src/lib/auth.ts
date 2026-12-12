@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { db } from "@/lib/db";
 import { getAdminEmails, getAdminPassword, getSessionSecret } from "@/lib/env";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const ADMIN_COOKIE = "gitwork_admin_session";
 
@@ -47,7 +48,9 @@ export async function readAdminSession(): Promise<AdminSession | null> {
   if (!token) return null;
 
   try {
-    const { payload } = await jwtVerify(token, secretKey());
+    const { payload } = await jwtVerify(token, secretKey(), {
+      algorithms: ["HS256"],
+    });
     const userId = payload.userId;
     const email = payload.email;
     if (typeof userId !== "string" || typeof email !== "string") return null;
@@ -108,13 +111,22 @@ export async function requireAdmin() {
 export async function authenticateAdmin(emailRaw: string, password: string) {
   const email = emailRaw.trim().toLowerCase();
   const allowed = getAdminEmails();
+  const genericError = "Invalid credentials.";
 
-  if (!allowed.includes(email)) {
-    return { ok: false as const, error: "Email is not on the admin allowlist." };
+  const limited = await rateLimit({
+    key: `admin-login:${email || "unknown"}`,
+    limit: 5,
+    windowMs: 15 * 60_000,
+  });
+  if (!limited.ok) {
+    return {
+      ok: false as const,
+      error: "Too many login attempts. Try again later.",
+    };
   }
 
-  if (password !== getAdminPassword()) {
-    return { ok: false as const, error: "Invalid credentials." };
+  if (!allowed.includes(email) || password !== getAdminPassword()) {
+    return { ok: false as const, error: genericError };
   }
 
   let user = await db.user.findFirst({

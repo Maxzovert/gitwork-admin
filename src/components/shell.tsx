@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreditCard, LayoutDashboard, LogOut, Users } from "lucide-react";
+import {
+  BarChart3,
+  CreditCard,
+  LayoutDashboard,
+  LogOut,
+  Tag,
+  Users,
+} from "lucide-react";
 
 import { GitworkLogo } from "@/components/gitwork-logo";
 import { logoutAction } from "@/lib/actions";
@@ -12,6 +19,8 @@ const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
   { href: "/users", label: "Users", icon: Users },
   { href: "/transactions", label: "Transactions", icon: CreditCard },
+  { href: "/offers", label: "Offers", icon: Tag },
+  { href: "/usage", label: "API usage", icon: BarChart3 },
 ] as const;
 
 export function AdminShell({
