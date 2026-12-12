@@ -122,6 +122,9 @@ model User {
     /// Incremented on ban / password reset to invalidate app JWTs.
     sessionVersion Int @default(0)
 
+    /// Stripe Customer id for subscription / promo billing (never card data).
+    stripeCustomerId String? @unique
+
     userToProjects     userToProject[]
     questionsAsked     Question[]
     questionThreads    QuestionThread[]
@@ -136,6 +139,7 @@ model User {
     planChangesMade    PlanChange[]        @relation("PlanChangeActor")
     offers             Offer[]
     couponRedemptions  CouponRedemption[]
+    promoClaim         PromoClaim?
 }
 
 /// Admin / billing plan changes for audit (per-user plan history).
@@ -657,4 +661,79 @@ model GeminiApiUsage {
     @@index([createdAt])
     @@index([model])
     @@index([purpose])
+}
+
+enum PromoClaimStatus {
+    RESERVED
+    ACTIVE_TRIAL
+    ACTIVE_PAID
+    CANCEL_AT_PERIOD_END
+    CANCELLED
+    EXPIRED
+    FAILED
+}
+
+/// Singleton-style campaign config (id = "default"). Admin-managed.
+model PromoCampaign {
+    id        String   @id @default("default")
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    enabled      Boolean @default(false)
+    maxClaims    Int     @default(100)
+    /// Successfully activated claims only (not reservations).
+    claimedCount Int     @default(0)
+
+    title       String  @default("Get 1 Month of Gitwork Pro FREE")
+    description String? @default("We're giving our first 100 users exclusive access to Gitwork Pro.")
+    badgeLabel  String? @default("1 Month FREE Pro")
+
+    expiresAt     DateTime?
+    trialDays     Int       @default(30)
+    /// Marketing Pro = PlanTier BASIC.
+    planTier      PlanTier  @default(BASIC)
+    showLanding   Boolean   @default(true)
+    showDashboard Boolean   @default(true)
+
+    /// Failed payment-method setups (analytics).
+    failedSetups Int @default(0)
+
+    claims PromoClaim[]
+}
+
+model PromoClaim {
+    id        String   @id @default(cuid())
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    campaignId String        @default("default")
+    campaign   PromoCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+    userId String @unique
+    user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+    status     PromoClaimStatus @default(RESERVED)
+    /// Assigned only after verified activation (1..maxClaims).
+    slotNumber Int?
+
+    reservationExpiresAt DateTime?
+
+    stripeCustomerId        String?
+    stripeSubscriptionId    String? @unique
+    stripeCheckoutSessionId String? @unique
+
+    trialStartsAt    DateTime?
+    trialEndsAt      DateTime?
+    currentPeriodEnd DateTime?
+    cancelAtPeriodEnd Boolean  @default(false)
+    cancelledAt       DateTime?
+
+    paymentMethodBrand String?
+    paymentMethodLast4 String?
+
+    lastError String?
+
+    @@index([campaignId, status])
+    @@index([status, reservationExpiresAt])
+    @@unique([campaignId, slotNumber])
 }

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   BarChart3,
   CreditCard,
+  Gift,
   LayoutDashboard,
   LogOut,
   Tag,
@@ -20,6 +21,7 @@ const NAV = [
   { href: "/users", label: "Users", icon: Users },
   { href: "/transactions", label: "Transactions", icon: CreditCard },
   { href: "/offers", label: "Offers", icon: Tag },
+  { href: "/promo", label: "Promo", icon: Gift },
   { href: "/usage", label: "API usage", icon: BarChart3 },
 ] as const;
 

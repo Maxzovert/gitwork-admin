@@ -807,3 +807,79 @@ export async function deleteCouponAction(formData: FormData) {
   await db.coupon.delete({ where: { id } });
   revalidatePath("/offers");
 }
+
+const promoCampaignSchema = z.object({
+  enabled: z.boolean(),
+  maxClaims: z.coerce.number().int().min(1).max(100_000),
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(500).optional(),
+  badgeLabel: z.string().trim().max(60).optional(),
+  trialDays: z.coerce.number().int().min(1).max(90),
+  expiresAt: z.date().nullable(),
+  showLanding: z.boolean(),
+  showDashboard: z.boolean(),
+});
+
+export async function updatePromoCampaignAction(formData: FormData) {
+  await requireAdmin();
+  const expiresRaw = String(formData.get("expiresAt") ?? "").trim();
+  let expiresAt: Date | null = null;
+  if (expiresRaw) {
+    expiresAt = new Date(expiresRaw);
+    if (Number.isNaN(expiresAt.getTime())) {
+      throw new Error("Invalid campaign expiry");
+    }
+  }
+
+  const parsed = promoCampaignSchema.safeParse({
+    enabled:
+      formData.get("enabled") === "on" || formData.get("enabled") === "true",
+    maxClaims: formData.get("maxClaims") || 100,
+    title: formData.get("title"),
+    description: String(formData.get("description") ?? "").trim() || undefined,
+    badgeLabel: String(formData.get("badgeLabel") ?? "").trim() || undefined,
+    trialDays: formData.get("trialDays") || 30,
+    expiresAt,
+    showLanding:
+      formData.get("showLanding") === "on" ||
+      formData.get("showLanding") === "true",
+    showDashboard:
+      formData.get("showDashboard") === "on" ||
+      formData.get("showDashboard") === "true",
+  });
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message ?? "Invalid campaign");
+  }
+
+  const data = parsed.data;
+  await db.promoCampaign.upsert({
+    where: { id: "default" },
+    create: {
+      id: "default",
+      enabled: data.enabled,
+      maxClaims: data.maxClaims,
+      title: data.title,
+      description: data.description,
+      badgeLabel: data.badgeLabel,
+      trialDays: data.trialDays,
+      expiresAt: data.expiresAt,
+      showLanding: data.showLanding,
+      showDashboard: data.showDashboard,
+      planTier: "BASIC",
+    },
+    update: {
+      enabled: data.enabled,
+      maxClaims: data.maxClaims,
+      title: data.title,
+      description: data.description,
+      badgeLabel: data.badgeLabel,
+      trialDays: data.trialDays,
+      expiresAt: data.expiresAt,
+      showLanding: data.showLanding,
+      showDashboard: data.showDashboard,
+    },
+  });
+
+  revalidatePath("/promo");
+  redirect("/promo?saved=1");
+}

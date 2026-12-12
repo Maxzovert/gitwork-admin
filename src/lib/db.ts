@@ -1,7 +1,8 @@
 import { PrismaClient } from "@/generated/prisma";
 
 const globalForPrisma = globalThis as unknown as {
-  prismaAdminV3: PrismaClient | undefined;
+  /** Bump when schema adds models so HMR does not keep a stale PrismaClient. */
+  prismaAdminV4: PrismaClient | undefined;
 };
 
 /**
@@ -12,7 +13,7 @@ const datasourceUrl =
   process.env.DIRECT_URL?.trim() || process.env.DATABASE_URL?.trim();
 
 export const db =
-  globalForPrisma.prismaAdminV3 ??
+  globalForPrisma.prismaAdminV4 ??
   new PrismaClient({
     datasources: datasourceUrl ? { db: { url: datasourceUrl } } : undefined,
     log:
@@ -22,5 +23,5 @@ export const db =
   });
 
 if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prismaAdminV3 = db;
+  globalForPrisma.prismaAdminV4 = db;
 }
