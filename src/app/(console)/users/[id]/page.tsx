@@ -12,6 +12,7 @@ import {
   setCreditsAction,
   setPlanAction,
 } from "@/lib/actions";
+import { embeddingProviderLabel } from "@/lib/api-catalog";
 import { db } from "@/lib/db";
 import {
   FEATURE_REASONS,
@@ -102,6 +103,7 @@ export default async function UserDetailPage({
               lastIndexedAt: true,
               lastIndexedCommitSha: true,
               activeBranch: true,
+              embeddingProvider: true,
               architecture: true,
               architectureGeneratedAt: true,
               architectureCommitSha: true,
@@ -696,12 +698,19 @@ export default async function UserDetailPage({
             <h2 className="text-sm font-medium">Projects</h2>
           </div>
           <DataTable
-            headers={["Project", "Role", "Architecture", "PR analyses", "Status"]}
+            headers={[
+              "Project",
+              "Role",
+              "Index",
+              "Architecture",
+              "PR analyses",
+              "Status",
+            ]}
           >
             {user.userToProjects.length === 0 ? (
               <tr>
                 <td
-                  colSpan={5}
+                  colSpan={6}
                   className="px-4 py-6 text-sm text-[#696969]"
                 >
                   No projects.
@@ -725,6 +734,17 @@ export default async function UserDetailPage({
                     </p>
                   </td>
                   <td className="px-4 py-3">{m.role}</td>
+                  <td className="px-4 py-3">
+                    <Badge
+                      tone={
+                        m.project.embeddingProvider === "JINA"
+                          ? "accent"
+                          : "neutral"
+                      }
+                    >
+                      {embeddingProviderLabel(m.project.embeddingProvider)}
+                    </Badge>
+                  </td>
                   <td className="px-4 py-3">
                     <ArchitectureCell project={m.project} />
                   </td>

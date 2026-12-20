@@ -7,6 +7,7 @@ import {
   Panel,
   SearchForm,
 } from "@/components/ui";
+import { embeddingProviderLabel } from "@/lib/api-catalog";
 import { db } from "@/lib/db";
 import { userPath } from "@/lib/user-path";
 import { formatDate } from "@/lib/utils";
@@ -86,6 +87,7 @@ export default async function ProjectsPage({
           headers={[
             "Project",
             "Owner",
+            "Index model",
             "Branch",
             "Embeddings",
             "Indexed",
@@ -121,6 +123,19 @@ export default async function ProjectsPage({
                   ) : (
                     "—"
                   )}
+                </td>
+                <td className="px-4 py-3">
+                  <Badge
+                    tone={
+                      project.embeddingProvider === "JINA"
+                        ? "accent"
+                        : project.embeddingProvider === "GEMINI"
+                          ? "neutral"
+                          : "warn"
+                    }
+                  >
+                    {embeddingProviderLabel(project.embeddingProvider)}
+                  </Badge>
                 </td>
                 <td className="px-4 py-3 font-mono text-xs">
                   {project.activeBranch ?? "—"}

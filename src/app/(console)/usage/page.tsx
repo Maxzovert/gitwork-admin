@@ -1,24 +1,17 @@
 import { Badge, DataTable, PageHeader, Panel, StatCard } from "@/components/ui";
+import {
+  addRollup,
+  apiProvider,
+  emptyRollup,
+  PRICE_LINES,
+  PROVIDER_LABELS,
+  PROVIDER_ORDER,
+  purposeLabel,
+  type ApiProvider,
+  type UsageRollup,
+} from "@/lib/api-catalog";
 import { db } from "@/lib/db";
 import { formatDate, formatNumber, formatUsdFromMicro } from "@/lib/utils";
-
-const PURPOSE_LABELS: Record<string, string> = {
-  qa: "Code Q&A",
-  embedding: "Embeddings",
-  code_summary: "File summaries",
-  commit_summary: "Commit summaries",
-  pull_request: "Pull requests",
-  pull_request_deep: "PR risk review",
-  pull_request_digest: "PR digests",
-  project_overview: "Repo overview",
-  architecture: "Architecture",
-  release_title: "Release titles",
-  changelog: "Release notes",
-};
-
-function purposeLabel(purpose: string) {
-  return PURPOSE_LABELS[purpose] ?? purpose;
-}
 
 function since(hours: number) {
   return new Date(Date.now() - hours * 60 * 60 * 1000);
@@ -57,7 +50,7 @@ export default async function ApiUsagePage() {
   const month = since(24 * 30);
   const fortnight = since(24 * 14);
 
-  const [lastDay, lastWeek, lastMonth, byPurpose, byModel, recent, dayRows] =
+  const [lastDay, lastWeek, lastMonth, byPurpose, byModel, failedByModel, recent, dayRows] =
     await Promise.all([
       windowTotals(day),
       windowTotals(week),
@@ -72,6 +65,11 @@ export default async function ApiUsagePage() {
         by: ["model"],
         where: { createdAt: { gte: month }, ok: true },
         _sum: { costMicroUsd: true, totalTokens: true },
+        _count: true,
+      }),
+      db.geminiApiUsage.groupBy({
+        by: ["model"],
+        where: { createdAt: { gte: month }, ok: false },
         _count: true,
       }),
       db.geminiApiUsage.findMany({
@@ -97,11 +95,27 @@ export default async function ApiUsagePage() {
     (a, b) => (b._sum.costMicroUsd ?? 0) - (a._sum.costMicroUsd ?? 0),
   );
 
+  const providers = Object.fromEntries(
+    PROVIDER_ORDER.map((provider) => [provider, emptyRollup()]),
+  ) as Record<ApiProvider, UsageRollup>;
+  for (const row of byModel) {
+    addRollup(providers[apiProvider(row.model)], {
+      calls: row._count,
+      tokens: row._sum.totalTokens ?? 0,
+      costMicroUsd: row._sum.costMicroUsd ?? 0,
+    });
+  }
+  for (const row of failedByModel) {
+    providers[apiProvider(row.model)].failed += row._count;
+  }
+
+  const failedModels = [...failedByModel].sort((a, b) => b._count - a._count);
+
   return (
     <>
       <PageHeader
-        title="Gemini API usage"
-        description="Token counts from calls Gitwork makes. Cost is Google’s paid-tier list price, so you can see what this volume costs after you leave the free tier."
+        title="API usage"
+        description="Gemini, Claude, and Jina calls Gitwork makes. Older Voyage calls stay in the log. Cost is each vendor’s paid-tier list price, so you can see what this volume costs after free tiers end."
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -127,12 +141,25 @@ export default async function ApiUsagePage() {
         />
       </div>
 
+      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {PROVIDER_ORDER.map((provider) => {
+          const row = providers[provider];
+          return (
+            <StatCard
+              key={provider}
+              label={`${PROVIDER_LABELS[provider]}, 30 days`}
+              value={formatUsdFromMicro(row.costMicroUsd)}
+              hint={`${formatNumber(row.calls)} calls · ${formatNumber(row.failed)} failed`}
+            />
+          );
+        })}
+      </div>
+
       <p className="mt-4 max-w-3xl text-xs leading-relaxed text-[#696969]">
-        Prices used: Gemini 3.1 Flash-Lite $0.25 per 1M input tokens and $1.50
-        per 1M output tokens, embeddings $0.15 per 1M input tokens. On the free
-        tier Google bills $0. This is not an invoice, and calls made before this
-        log existed are not included. Embedding counts marked “est.” are
-        approximated from text length when the API omits usage.
+        {PRICE_LINES.join(" ")} Free tiers bill $0. This is not an invoice, and
+        calls made before this log existed are not included. Counts marked
+        “est.” are approximated from text length when the API omits usage.
+        Unknown models are priced as Gemini Flash-Lite.
       </p>
 
       <Panel className="mt-8">
@@ -151,6 +178,71 @@ export default async function ApiUsagePage() {
           ))}
         </DataTable>
       </Panel>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">By provider, 30 days</h2>
+          </div>
+          <DataTable headers={["Provider", "Calls", "Failed", "Tokens", "Est. spend"]}>
+            {PROVIDER_ORDER.map((provider) => {
+              const row = providers[provider];
+              return (
+                <tr
+                  key={provider}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3">{PROVIDER_LABELS[provider]}</td>
+                  <td className="px-4 py-3 tabular-nums">
+                    {formatNumber(row.calls)}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    {row.failed > 0 ? (
+                      <Badge tone="bad">{formatNumber(row.failed)}</Badge>
+                    ) : (
+                      formatNumber(0)
+                    )}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    {formatNumber(row.tokens)}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    {formatUsdFromMicro(row.costMicroUsd)}
+                  </td>
+                </tr>
+              );
+            })}
+          </DataTable>
+        </Panel>
+
+        <Panel>
+          <div className="border-b border-[#d1cdc7] px-4 py-3">
+            <h2 className="text-sm font-medium">Failed calls, 30 days</h2>
+          </div>
+          <DataTable headers={["Provider", "Model", "Failures"]}>
+            {failedModels.length ? (
+              failedModels.map((row) => (
+                <tr
+                  key={row.model}
+                  className="border-b border-[#d1cdc7] last:border-0"
+                >
+                  <td className="px-4 py-3">{PROVIDER_LABELS[apiProvider(row.model)]}</td>
+                  <td className="px-4 py-3 font-mono text-xs">{row.model}</td>
+                  <td className="px-4 py-3 tabular-nums">
+                    <Badge tone="bad">{formatNumber(row._count)}</Badge>
+                  </td>
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td className="px-4 py-6 text-[#696969]" colSpan={3}>
+                  No failed API calls in the last 30 days.
+                </td>
+              </tr>
+            )}
+          </DataTable>
+        </Panel>
+      </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         <Panel>
@@ -179,7 +271,7 @@ export default async function ApiUsagePage() {
             ) : (
               <tr>
                 <td className="px-4 py-6 text-[#696969]" colSpan={4}>
-                  No successful Gemini calls in the last 30 days.
+                  No successful API calls in the last 30 days.
                 </td>
               </tr>
             )}
@@ -190,7 +282,7 @@ export default async function ApiUsagePage() {
           <div className="border-b border-[#d1cdc7] px-4 py-3">
             <h2 className="text-sm font-medium">By model, 30 days</h2>
           </div>
-          <DataTable headers={["Model", "Calls", "Tokens", "Est. spend"]}>
+          <DataTable headers={["Model", "Provider", "Calls", "Est. spend"]}>
             {models.length ? (
               models.map((row) => (
                 <tr
@@ -198,11 +290,11 @@ export default async function ApiUsagePage() {
                   className="border-b border-[#d1cdc7] last:border-0"
                 >
                   <td className="px-4 py-3 font-mono text-xs">{row.model}</td>
-                  <td className="px-4 py-3 tabular-nums">
-                    {formatNumber(row._count)}
+                  <td className="px-4 py-3">
+                    {PROVIDER_LABELS[apiProvider(row.model)]}
                   </td>
                   <td className="px-4 py-3 tabular-nums">
-                    {formatNumber(row._sum.totalTokens ?? 0)}
+                    {formatNumber(row._count)}
                   </td>
                   <td className="px-4 py-3 tabular-nums">
                     {formatUsdFromMicro(row._sum.costMicroUsd ?? 0)}
@@ -212,7 +304,7 @@ export default async function ApiUsagePage() {
             ) : (
               <tr>
                 <td className="px-4 py-6 text-[#696969]" colSpan={4}>
-                  No successful Gemini calls in the last 30 days.
+                  No successful API calls in the last 30 days.
                 </td>
               </tr>
             )}
@@ -225,7 +317,16 @@ export default async function ApiUsagePage() {
           <h2 className="text-sm font-medium">Recent calls</h2>
         </div>
         <DataTable
-          headers={["When", "Feature", "Model", "In", "Out", "Est. spend", "Status"]}
+          headers={[
+            "When",
+            "Provider",
+            "Feature",
+            "Model",
+            "In",
+            "Out",
+            "Est. spend",
+            "Status",
+          ]}
         >
           {recent.length ? (
             recent.map((row) => (
@@ -233,6 +334,7 @@ export default async function ApiUsagePage() {
                 <td className="px-4 py-3 whitespace-nowrap text-[#696969]">
                   {formatDate(row.createdAt)}
                 </td>
+                <td className="px-4 py-3">{PROVIDER_LABELS[apiProvider(row.model)]}</td>
                 <td className="px-4 py-3">{purposeLabel(row.purpose)}</td>
                 <td className="px-4 py-3 font-mono text-xs">{row.model}</td>
                 <td className="px-4 py-3 tabular-nums">
@@ -256,8 +358,8 @@ export default async function ApiUsagePage() {
             ))
           ) : (
             <tr>
-              <td className="px-4 py-6 text-[#696969]" colSpan={7}>
-                Nothing recorded yet. The next Gemini call will show up here.
+              <td className="px-4 py-6 text-[#696969]" colSpan={8}>
+                Nothing recorded yet. The next model call will show up here.
               </td>
             </tr>
           )}

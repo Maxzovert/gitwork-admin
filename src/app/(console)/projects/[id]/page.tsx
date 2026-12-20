@@ -7,7 +7,9 @@ import {
   softDeleteProjectAction,
 } from "@/lib/actions";
 import { db } from "@/lib/db";
+import { embeddingProviderLabel } from "@/lib/api-catalog";
 import {
+  reviewDepthLabel,
   summarizeArchitecture,
   summarizePrAnalysis,
 } from "@/lib/feature-insights";
@@ -126,6 +128,18 @@ export default async function ProjectDetailPage({
         <Panel className="p-5">
           <h2 className="text-sm font-medium">Index state</h2>
           <dl className="mt-4 space-y-2 text-sm">
+            <div className="flex justify-between gap-4">
+              <dt className="text-[#696969]">Index model</dt>
+              <dd>
+                <Badge
+                  tone={
+                    project.embeddingProvider === "JINA" ? "accent" : "neutral"
+                  }
+                >
+                  {embeddingProviderLabel(project.embeddingProvider)}
+                </Badge>
+              </dd>
+            </div>
             <div className="flex justify-between gap-4">
               <dt className="text-[#696969]">Active branch</dt>
               <dd className="font-mono text-xs">
@@ -347,8 +361,16 @@ export default async function ProjectDetailPage({
                       </p>
                     </td>
                     <td className="px-4 py-3">
-                      <Badge tone={analysis.depth === "full" ? "accent" : "neutral"}>
-                        {analysis.depth === "full" ? "Plus" : "Pro"}
+                      <Badge
+                        tone={
+                          analysis.depth === "full"
+                            ? "accent"
+                            : analysis.depth === "basic"
+                              ? "neutral"
+                              : "warn"
+                        }
+                      >
+                        {reviewDepthLabel(analysis.depth)}
                       </Badge>
                     </td>
                     <td className="px-4 py-3 text-xs">

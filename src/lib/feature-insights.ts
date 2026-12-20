@@ -14,6 +14,13 @@ export function featureLabel(reason: string) {
   return FEATURE_REASONS.find((f) => f.reason === reason)?.label ?? reason;
 }
 
+export function reviewDepthLabel(depth: string) {
+  if (depth === "full") return "Plus";
+  if (depth === "limited") return "Pro";
+  if (depth === "basic") return "Basic";
+  return depth;
+}
+
 type Severity = "low" | "medium" | "high";
 
 function asArray(value: unknown): unknown[] {
